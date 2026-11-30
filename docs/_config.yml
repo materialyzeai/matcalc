@@ -13,6 +13,7 @@ favicon_ico: /assets/favicon.png
 
 aux_links:
   API docs: http://matcalc.ai/matcalc.html
+  Benchmark: https://bench.matcalc.ai
   GitHub: https://github.com/materialyzeai/matcalc
   Issues: https://github.com/materialyzeai/matcalc/issues
   Materialyze AI: https://materialyze.ai

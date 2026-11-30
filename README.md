@@ -287,7 +287,8 @@ calc = mtc.LAMMPSCalculator(["pair_style eam/alloy", "pair_coeff * * Cu_u3.eam.a
 
 ## Benchmarking
 
-MatCalc includes a benchmarking framework released alongside [MatPES].
+MatCalc includes a benchmarking framework released alongside [MatPES]. Results for current foundation potentials
+are published at [bench.matcalc.ai](https://bench.matcalc.ai).
 
 ```python
 import matcalc as mtc
