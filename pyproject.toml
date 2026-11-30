@@ -82,7 +82,6 @@ deepmd = [
     "deepmd-kit[torch]>=3.2.0",
 ]
 ci = [
-    "setuptools<82",  # Required by maml which uses pkg_resources
     "codecov-cli>=10.3.0",
     "coverage>=7.10.0",
     "coveralls>=4.0.1",
@@ -127,7 +126,6 @@ fallback_version = "0.0.0"
 
 [dependency-groups]
 dev = [
-    "setuptools<82",  # Required by maml which uses pkg_resources
     "codecov-cli>=10.3.0",
     "coverage>=7.10.0",
     "coveralls>=4.0.1",
