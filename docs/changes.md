@@ -6,6 +6,26 @@ nav_order: 2
 
 # Change Log
 
+## v1.0.0
+1. **Batched force evaluation for phonons, QHA and elasticity** by @shyuep
+   - `PhononCalc`, `Phonon3Calc`, `QHACalc` and `ElasticityCalc` take `batch_size` (default 1, unchanged behavior). Displaced-supercell forces (and, for `ElasticityCalc` without `relax_deformed_structures`, deformed-structure stresses) are evaluated in one model call per batch, which keeps the GPU busy on small cells.
+   - Batch adapters for MatGL, MACE and GRACE sit behind a plugin interface in `backend/_batch.py`; other calculators, unsupported configurations and the LAMMPS backend fall back to the serial path, with a warning when `batch_size > 1` has no effect. Batched forces match the serial path to float precision.
+   - `QHACalc` pools the displaced supercells of all volumes into one batched call. To allow this, `PhononCalc.calc` is split into `prepare` and `finalize`; `calc` behaves as before.
+2. **`EOSCalc` equation-of-state choice** by @rul048
+   - PR #340: `eos_model` (default `birch_murnaghan`) selects `birch`, `birch_murnaghan`, `murnaghan`, `pourier_tarantola` or `vinet`.
+   - **Breaking:** results are `bulk_modulus_eos` and `r2_score_eos` for every model; `bulk_modulus_bm` and `r2_score_bm` are removed. Values with the default model are unchanged.
+   - PR #334: a failed fit (`EOSError`) emits a `RuntimeWarning` and returns the energy-volume data with NaN bulk modulus and R² instead of raising.
+3. **New options and outputs** by @rul048
+   - PR #332: `PhononCalc` takes `mesh` and `is_gamma_center` for phonopy `run_mesh` (reachable from `QHACalc` via `phonon_calc_kwargs`).
+   - PR #336: `RelaxCalc` takes `perturb_seed` and `perturb_min_distance` for reproducible perturbed relaxations; `EnergeticsCalc` forwards `perturb_seed`.
+   - PR #333: `AdsorptionCalc` takes `relax_adslab` (default True); with all relaxations off the adsorption energy is a single-point quantity.
+   - PR #338: `DiffusionCalc` returns `charge_diffusivity` (cm^2/s) and `haven_ratio`.
+   - PR #339: `SurfaceCalc`, `GBCalc` and `AdsorptionCalc` return `_units`.
+   - PR #335: `units.eVA2ToJm2` converts eV/Å² to J/m².
+4. **Benchmarks** by @rul048
+   - PR #337: `SofteningBenchmark.run` takes `n_jobs` and `delete_checkpoint_on_finish`, so it runs in parallel and inside `BenchmarkSuite`.
+5. **Breaking:** minimum Python is now 3.12.
+
 ## v0.8.0
 1. **PR #317 Full LAMMPS backend (`MATCALC_BACKEND=LAMMPS`)** by @shyuep, @rul048
    - Static calculations, relaxations (`minimize` + `fix box/relax`, judged by ASE's `FrechetCellFilter` criterion) and all `MDCalc` ensembles run in an in-process LAMMPS instance. Previously `run_lammps` was a stub and most `PropCalc`s failed on this backend.
