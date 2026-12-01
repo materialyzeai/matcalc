@@ -357,19 +357,22 @@ available via `matcalc.load_fp`.
 
 There is no substitute for benchmarking on the property you actually care about — MatCalc is built to make that easy.
 
-## Citing
+## Citation
 
-If you use MatCalc, please cite the following paper:
+If you use MatCalc or MatCalc-Bench, please cite
+[R. Liu et al., arXiv:2611.40407 (2026)](https://arxiv.org/abs/2611.40407):
 
 ```bibtex
-@misc{liu2026matcalcworkflowharnessmaterials,
-      title={MatCalc: A Workflow Harness for Materials Property Calculation and Benchmarking},
-      author={Runze Liu and Atul C. Thakur and Mgcini Keith Phuthi and Sojung Koo and Ji Qi and Tsz Wai Ko and Andrew S. Rosen and Shyue Ping Ong},
-      year={2026},
-      eprint={2611.40407},
-      archivePrefix={arXiv},
-      primaryClass={cond-mat.mtrl-sci},
-      url={https://arxiv.org/abs/2611.40407},
+@misc{Liu2026,
+  title         = {MatCalc: A Workflow Harness for Materials Property Calculation and Benchmarking},
+  author        = {Liu, Runze and Thakur, Atul C. and Phuthi, Mgcini Keith and Koo, Sojung and Qi, Ji and
+                   Ko, Tsz Wai and Rosen, Andrew S. and Ong, Shyue Ping},
+  year          = {2026},
+  eprint        = {2611.40407},
+  archivePrefix = {arXiv},
+  primaryClass  = {cond-mat.mtrl-sci},
+  doi           = {10.48550/arXiv.2611.40407},
+  url           = {https://arxiv.org/abs/2611.40407},
 }
 ```
 

@@ -1,5 +1,5 @@
 cff-version: 1.2.0
-message: If you use MatCalc, please cite it as follows.
+message: If you use MatCalc or MatCalc-Bench, please cite it as follows.
 title: MatCalc
 subtitle: A Python library for calculating materials properties from the potential energy surface (PES)
 authors:
