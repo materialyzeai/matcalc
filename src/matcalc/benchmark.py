@@ -35,6 +35,7 @@ from ._base import _worker_thread_cap
 from ._elasticity import ElasticityCalc
 from ._gb import GBCalc
 from ._interface import InterfaceCalc
+from ._neb import NEBCalc, _natural_key
 from ._phonon import PhononCalc
 from ._relaxation import RelaxCalc
 from ._stability import EnergeticsCalc
@@ -893,6 +894,130 @@ class GBBenchmark(Benchmark):
             grain_boundary.lattice = Lattice(matrix @ (s_a * (np.eye(3) - projector) + s_c * projector))
             inputs.append({"grain_boundary": grain_boundary, "bulk_energy_per_atom": energy_per_atom})
         return inputs
+
+
+class BarrierBenchmark(Benchmark):
+    """
+    Barrier benchmark: compares migration barriers to reference data.
+
+    The ``structure`` of each entry is a dict with the keys ``image00``, ``image01``, ... holding the images of one
+    path in order, endpoints included. Following the protocol of the nebDFT2k benchmark, the two endpoints are
+    relaxed and the band is optimized by ``NEBCalc``, and the barrier is the highest minus the lowest image energy.
+    The reference values and the predictions are in eV.
+    """
+
+    def __init__(
+        self,
+        index_name: str = "edge_id",
+        benchmark_name: str | Path = "nebdft2k-pbe-barrier-2025.8.json.gz",
+        **kwargs,  # noqa:ANN003
+    ) -> None:
+        """
+        Initializes the BarrierBenchmark instance with the migration barrier as the property.
+
+        Args:
+            index_name: Primary key field name.
+            benchmark_name: Remote filename or local benchmark path.
+            **kwargs: Forwarded to ``Benchmark``.
+        """
+        kwargs.setdefault("properties", ("migration_barrier",))
+        kwargs.setdefault("property_rename_map", {"migration_barrier": "E_m"})
+        super().__init__(
+            benchmark_name,
+            index_name=index_name,
+            **kwargs,
+        )
+
+    def get_prop_calc(self, calculator: str | Calculator, **kwargs: Any) -> NEBCalc:
+        """
+        Returns the nudged elastic band calculator used for the benchmark.
+
+        Args:
+            calculator: ASE calculator or model name.
+            **kwargs: Merged into ``NEBCalc`` (defaults ``optimizer="FIRE"``, ``max_steps=100``, ``k=5.0``).
+
+        Returns:
+            Configured ``NEBCalc``.
+        """
+        defaults: dict[str, Any] = {"optimizer": "FIRE", "max_steps": 100, "k": 5.0}
+        return NEBCalc(calculator, **(defaults | kwargs))
+
+    def process_result(self, result: dict | None, model_name: str) -> dict:
+        """
+        Computes the barrier and the largest force component on the band. If the result is None, both are NaN.
+
+        Args:
+            result: ``NEBCalc`` output or None.
+            model_name: Column suffix for predictions.
+
+        Returns:
+            ``migration_barrier_{model_name}`` in eV and ``max_force_{model_name}`` in eV/A.
+        """
+        if result is None:
+            return {f"migration_barrier_{model_name}": float("nan"), f"max_force_{model_name}": float("nan")}
+        energies = result["mep"].energies
+        return {
+            f"migration_barrier_{model_name}": float(max(energies) - min(energies)),
+            f"max_force_{model_name}": float(np.abs(result["forces"]).max()),
+        }
+
+    def run(self, calculator: str | Calculator, model_name: str, **kwargs: Any) -> pd.DataFrame:
+        """
+        Runs the benchmark with ``calculator``.
+
+        Args:
+            calculator: ASE calculator or model name.
+            model_name: Label for predicted columns.
+            **kwargs: Forwarded to ``Benchmark.run``.
+
+        Returns:
+            DataFrame of ground-truth rows plus model predictions. ``converged_{model_name}`` is True if the
+            largest force component on the band and on the two endpoints is below ``fmax``.
+        """
+        neb_calc = self.get_prop_calc(calculator, **self.kwargs)
+        inputs, endpoint_forces = self._prepare_inputs(neb_calc, kwargs.get("n_jobs", -1))
+        stored, self.structures = self.structures, inputs
+        try:
+            results_df = super().run(neb_calc.calculator, model_name, **kwargs)
+        finally:
+            self.structures = stored
+        max_force = np.maximum(results_df.pop(f"max_force_{model_name}"), endpoint_forces)
+        results_df[f"converged_{model_name}"] = max_force < neb_calc.fmax
+        return results_df
+
+    def _prepare_inputs(self, neb_calc: NEBCalc, n_jobs: int | None) -> tuple[list[dict[str, Any] | None], list[float]]:
+        """
+        Returns the ``NEBCalc`` input of each entry and the largest force component on its two relaxed endpoints.
+
+        Args:
+            neb_calc: ``NEBCalc`` whose calculator and optimizer settings are used for the endpoints.
+            n_jobs: ``joblib`` parallelism for the endpoint relaxations.
+
+        Returns:
+            The images with the two endpoints relaxed, and the largest force component on these endpoints in eV/A, both
+            in benchmark order; None and NaN where an endpoint relaxation failed.
+        """
+        relaxer = RelaxCalc(
+            neb_calc.calculator,
+            optimizer=neb_calc.optimizer,
+            fmax=neb_calc.fmax,
+            max_steps=neb_calc.max_steps,
+            relax_cell=False,
+        )
+        paths = [[images[key] for key in sorted(images, key=_natural_key)] for images in self.structures]
+        endpoints = [image for path in paths for image in (path[0], path[-1])]
+        relaxed = list(relaxer.calc_many(endpoints, n_jobs=n_jobs, allow_errors=True))
+        inputs: list[dict[str, Any] | None] = []
+        endpoint_forces: list[float] = []
+        for path, start, end in zip(paths, relaxed[::2], relaxed[1::2], strict=True):
+            if start is None or end is None:
+                inputs.append(None)
+                endpoint_forces.append(float("nan"))
+                continue
+            images = [start["final_structure"], *path[1:-1], end["final_structure"]]
+            inputs.append({f"image{i:02d}": image for i, image in enumerate(images)})
+            endpoint_forces.append(float(max(np.abs(start["forces"]).max(), np.abs(end["forces"]).max())))
+        return inputs, endpoint_forces
 
 
 class SofteningBenchmark:
