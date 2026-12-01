@@ -19,7 +19,8 @@ from matminer.featurizers.site import CrystalNNFingerprint
 from matminer.featurizers.structure import SiteStatsFingerprint
 from monty.json import MontyDecoder
 from monty.serialization import dumpfn, loadfn
-from pymatgen.core import Structure
+from pymatgen.core import Lattice, Structure
+from pymatgen.symmetry.analyzer import SpacegroupAnalyzer
 from scipy.optimize import curve_fit
 from tqdm import tqdm
 
@@ -32,6 +33,7 @@ if TYPE_CHECKING:
 
 from ._base import _worker_thread_cap
 from ._elasticity import ElasticityCalc
+from ._gb import GBCalc
 from ._interface import InterfaceCalc
 from ._phonon import PhononCalc
 from ._relaxation import RelaxCalc
@@ -754,6 +756,143 @@ class InterfaceBenchmark(Benchmark):
         return {
             f"{p}_{model_name}": result[p] * eVA2ToJm2 if result is not None else float("nan") for p in self.properties
         }
+
+
+class GBBenchmark(Benchmark):
+    """
+    Grain boundary benchmark: compares grain boundary energies to reference data.
+
+    The ``structure`` of each entry is a dict with the keys ``grain_boundary`` and ``bulk``. The grain boundary cell is
+    rescaled to the bulk lattice relaxed with the model before ``GBCalc`` computes its energy. The reference values and
+    the predictions are in J/m^2.
+    """
+
+    def __init__(
+        self,
+        index_name: str = "gb_id",
+        benchmark_name: str | Path = "crystalium-pbe-gb-2025.9.json.gz",
+        **kwargs,  # noqa:ANN003
+    ) -> None:
+        """
+        Initializes the GBBenchmark instance with the grain boundary energy as the property and the formula as an
+        additional field.
+
+        Args:
+            index_name: Primary key field name.
+            benchmark_name: Remote filename or local benchmark path.
+            **kwargs: Forwarded to ``Benchmark``.
+        """
+        kwargs.setdefault("properties", ("grain_boundary_energy",))
+        kwargs.setdefault("property_rename_map", {"grain_boundary_energy": "gamma_GB"})
+        kwargs.setdefault("other_fields", ("formula",))
+        super().__init__(
+            benchmark_name,
+            index_name=index_name,
+            **kwargs,
+        )
+
+    def get_prop_calc(self, calculator: str | Calculator, **kwargs: Any) -> GBCalc:
+        """
+        Returns the grain boundary calculator used for the benchmark.
+
+        Args:
+            calculator: ASE calculator or model name.
+            **kwargs: Merged into ``GBCalc`` (default ``fmax=0.05``).
+
+        Returns:
+            Configured ``GBCalc``.
+        """
+        kwargs.setdefault("fmax", 0.05)
+        return GBCalc(calculator, **kwargs)
+
+    def process_result(self, result: dict | None, model_name: str) -> dict:
+        """
+        Converts each benchmark property from eV/A^2 to J/m^2. If the result is None, NaN is returned for each.
+
+        Args:
+            result: ``GBCalc`` output or None.
+            model_name: Column suffix for predictions.
+
+        Returns:
+            ``{property}_{model_name}`` in J/m^2 for each benchmark property.
+        """
+        return {
+            f"{p}_{model_name}": result[p] * eVA2ToJm2 if result is not None else float("nan") for p in self.properties
+        }
+
+    def run(self, calculator: str | Calculator, model_name: str, **kwargs: Any) -> pd.DataFrame:
+        """
+        Runs the benchmark with ``calculator``.
+
+        Args:
+            calculator: ASE calculator or model name.
+            model_name: Label for predicted columns.
+            **kwargs: Forwarded to ``Benchmark.run``.
+
+        Returns:
+            DataFrame of ground-truth rows plus model predictions.
+        """
+        gb_calc = self.get_prop_calc(calculator, **self.kwargs)
+        stored, self.structures = self.structures, self._prepare_inputs(gb_calc, kwargs.get("n_jobs", -1))
+        try:
+            return super().run(gb_calc.calculator, model_name, **kwargs)
+        finally:
+            self.structures = stored
+
+    def _prepare_inputs(self, gb_calc: GBCalc, n_jobs: int | None) -> list[dict[str, Any] | None]:
+        """
+        Returns the ``GBCalc`` input of each entry, or None where the bulk relaxation failed.
+
+        Args:
+            gb_calc: ``GBCalc`` whose calculator and relaxation settings are used for the bulk.
+            n_jobs: ``joblib`` parallelism for the bulk relaxations.
+
+        Returns:
+            ``GBCalc`` inputs ``{"grain_boundary": ..., "bulk_energy_per_atom": ...}`` in benchmark order, None where
+            the bulk relaxation failed.
+        """
+        relaxer = RelaxCalc(
+            gb_calc.calculator,
+            **{
+                "fmax": gb_calc.fmax,
+                "optimizer": gb_calc.optimizer,
+                "max_steps": gb_calc.max_steps,
+                "relax_cell": gb_calc.relax_bulk,
+                "relax_atoms": gb_calc.relax_bulk,
+            }
+            | (gb_calc.relax_calc_kwargs or {}),
+        )
+        bulks: list[Structure] = []
+        for structure in self.structures:
+            if structure["bulk"] not in bulks:
+                bulks.append(structure["bulk"])
+        relaxed: list[tuple[float, float, float] | None] = []
+        for bulk, bulk_opt in zip(bulks, relaxer.calc_many(bulks, n_jobs=n_jobs, allow_errors=True), strict=True):
+            if bulk_opt is None:
+                relaxed.append(None)
+                continue
+            initial, final = bulk.lattice, bulk_opt["final_structure"].lattice
+            if SpacegroupAnalyzer(bulk).get_crystal_system() == "cubic":
+                s_a = s_c = sum(final.abc) / sum(initial.abc)
+            else:
+                s_a = (final.a + final.b) / (initial.a + initial.b)
+                s_c = final.c / initial.c
+            relaxed.append((bulk_opt["energy"] / len(bulk), s_a, s_c))
+        inputs: list[dict[str, Any] | None] = []
+        for structure in self.structures:
+            reference = relaxed[bulks.index(structure["bulk"])]
+            if reference is None:
+                inputs.append(None)
+                continue
+            energy_per_atom, s_a, s_c = reference
+            matrix = structure["grain_boundary"].lattice.matrix
+            normal = np.cross(matrix[0], matrix[1])
+            normal /= np.linalg.norm(normal)
+            projector = np.outer(normal, normal)
+            grain_boundary = structure["grain_boundary"].copy()
+            grain_boundary.lattice = Lattice(matrix @ (s_a * (np.eye(3) - projector) + s_c * projector))
+            inputs.append({"grain_boundary": grain_boundary, "bulk_energy_per_atom": energy_per_atom})
+        return inputs
 
 
 class SofteningBenchmark:

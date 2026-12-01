@@ -8,17 +8,19 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
+from ase.calculators.emt import EMT
 from huggingface_hub.errors import EntryNotFoundError
 from monty.serialization import dumpfn, loadfn
 from pymatgen.core import Lattice, Structure
 
 import matcalc.benchmark
-from matcalc import LAMMPSCalculator, PropCalc
+from matcalc import LAMMPSCalculator, PropCalc, RelaxCalc
 from matcalc.benchmark import (
     BenchmarkSuite,
     CheckpointFile,
     ElasticityBenchmark,
     EquilibriumBenchmark,
+    GBBenchmark,
     InterfaceBenchmark,
     PhononBenchmark,
     SofteningBenchmark,
@@ -129,6 +131,13 @@ def test_interface_benchmark(matpes_calculator: PESCalculator) -> None:
     assert len(results) == 3
     assert np.abs(results["W_adh_toy"] - results["W_adh_DFT"]).mean() == pytest.approx(0.2817, abs=1e-2)
     assert np.abs(results["gamma_int_toy"] - results["gamma_int_DFT"]).mean() == pytest.approx(0.0974, abs=1e-2)
+
+
+def test_gb_benchmark(matpes_calculator: PESCalculator) -> None:
+    benchmark = GBBenchmark(seed=19, n_samples=2)
+    results = benchmark.run(matpes_calculator, "toy", n_jobs=1)
+    assert len(results) == 2
+    assert np.abs(results["gamma_GB_toy"] - results["gamma_GB_DFT"]).mean() == pytest.approx(0.0543, abs=1e-2)
 
 
 def test_softening_benchmark(matpes_calculator: PESCalculator) -> None:
@@ -352,3 +361,37 @@ def test_phonon_process_result_temperature_grid(local_dataset: Path) -> None:
     result = {"thermal_properties": {"temperatures": temperatures, "heat_capacity": 0.1 * temperatures}}
     assert benchmark.process_result(result, "toy")["heat_capacity_toy"] == pytest.approx(30.0)
     assert np.isnan(benchmark.process_result(None, "toy")["heat_capacity_toy"])
+
+
+@pytest.mark.ase_only(reason="uses ASE's EMT calculator, which has no LAMMPS representation")
+def test_gb_benchmark_rescaling(tmp_path: Path, Cu: Structure) -> None:
+    # Strained fcc and hcp Cu with supercells along c in place of grain boundaries. EMT has no parameters for Mg, so
+    # the Mg bulk relaxation fails.
+    fcc = Cu.copy().scale_lattice(Cu.volume * 0.94)
+    hcp = Structure.from_spacegroup("P6_3/mmc", Lattice.hexagonal(2.6, 4.0), ["Cu"], [[1 / 3, 2 / 3, 1 / 4]])
+    mg = Structure.from_spacegroup("P6_3/mmc", Lattice.hexagonal(3.2, 5.2), ["Mg"], [[1 / 3, 2 / 3, 1 / 4]])
+    entries = [
+        {
+            "gb_id": i,
+            "formula": bulk.reduced_formula,
+            "structure": {"grain_boundary": bulk * (1, 1, 3), "bulk": bulk},
+            "grain_boundary_energy": 1.0,
+        }
+        for i, bulk in enumerate((fcc, hcp, mg))
+    ]
+    path = tmp_path / "gb-bench.json.gz"
+    dumpfn(entries, path)
+
+    benchmark = GBBenchmark(benchmark_name=path)
+    results = benchmark.run(EMT(), "emt", n_jobs=1, include_full_results=True)
+    for i, bulk in enumerate((fcc, hcp)):
+        a, b, c = RelaxCalc(EMT(), fmax=0.05).calc(bulk)["final_structure"].lattice.abc
+        assert results["final_grain_boundary"][i].lattice.abc == pytest.approx((a, b, 3 * c), rel=1e-3)
+        assert results["gamma_GB_emt"][i] == pytest.approx(0, abs=1e-3)
+    assert np.isnan(results["gamma_GB_emt"][2])
+    assert benchmark.structures[0]["grain_boundary"].lattice == (fcc * (1, 1, 3)).lattice
+
+    results = GBBenchmark(benchmark_name=path, relax_calc_kwargs={"relax_cell": False}).run(
+        EMT(), "emt", n_jobs=1, include_full_results=True
+    )
+    assert results["final_grain_boundary"][0].lattice == (fcc * (1, 1, 3)).lattice
