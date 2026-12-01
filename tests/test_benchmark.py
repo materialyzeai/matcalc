@@ -19,6 +19,7 @@ from matcalc.benchmark import (
     CheckpointFile,
     ElasticityBenchmark,
     EquilibriumBenchmark,
+    InterfaceBenchmark,
     PhononBenchmark,
     SofteningBenchmark,
     get_available_benchmarks,
@@ -120,6 +121,14 @@ def test_phonon_benchmark(matpes_calculator: PESCalculator) -> None:
     results = benchmark.run(matpes_calculator, "toy", n_jobs=1)
     assert len(results) == 3
     assert np.abs(results["CV_toy"] - results["CV_DFT"]).mean() == pytest.approx(24.067, abs=3e-1)
+
+
+def test_interface_benchmark(matpes_calculator: PESCalculator) -> None:
+    benchmark = InterfaceBenchmark(seed=1, n_samples=3)
+    results = benchmark.run(matpes_calculator, "toy", n_jobs=1)
+    assert len(results) == 3
+    assert np.abs(results["W_adh_toy"] - results["W_adh_DFT"]).mean() == pytest.approx(0.2817, abs=1e-2)
+    assert np.abs(results["gamma_int_toy"] - results["gamma_int_DFT"]).mean() == pytest.approx(0.0974, abs=1e-2)
 
 
 def test_softening_benchmark(matpes_calculator: PESCalculator) -> None:

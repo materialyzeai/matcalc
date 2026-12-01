@@ -32,11 +32,13 @@ if TYPE_CHECKING:
 
 from ._base import _worker_thread_cap
 from ._elasticity import ElasticityCalc
+from ._interface import InterfaceCalc
 from ._phonon import PhononCalc
 from ._relaxation import RelaxCalc
 from ._stability import EnergeticsCalc
 from .backend import run_pes_calc
 from .config import BENCHMARK_DATA_DIR, BENCHMARK_HF_REPO_ID
+from .units import eVA2ToJm2
 
 logger = logging.getLogger(__name__)
 
@@ -681,6 +683,76 @@ class PhononBenchmark(Benchmark):
             f"heat_capacity_{model_name}": float(
                 np.interp(300, thermal_properties["temperatures"], thermal_properties["heat_capacity"])
             )
+        }
+
+
+class InterfaceBenchmark(Benchmark):
+    """
+    Interface benchmark: compares the adhesion energy and the interfacial energy of interfaces to reference data.
+
+    The ``structure`` of each entry is a dict with the keys ``interface``, ``film_slab``, ``substrate_slab``,
+    ``film_bulk`` and ``substrate_bulk``, where the two slabs are the film and substrate parts of the interface in the
+    interface cell. ``InterfaceCalc`` evaluates all five structures with single-point calculations and computes the
+    adhesion energy and the interfacial energy as defined there. The reference values and the predictions are in J/m^2.
+    """
+
+    def __init__(
+        self,
+        index_name: str = "interface_id",
+        benchmark_name: str | Path = "matcalc-pbe-interface-2025.12.json.gz",
+        **kwargs,  # noqa:ANN003
+    ) -> None:
+        """
+        Initializes the InterfaceBenchmark instance with the adhesion and interfacial energies as properties and the
+        formula as an additional field.
+
+        Args:
+            index_name: Primary key field name.
+            benchmark_name: Remote filename or local benchmark path.
+            **kwargs: Forwarded to ``Benchmark``.
+        """
+        kwargs.setdefault("properties", ("adhesion_energy", "interfacial_energy"))
+        kwargs.setdefault("property_rename_map", {"adhesion_energy": "W_adh", "interfacial_energy": "gamma_int"})
+        kwargs.setdefault("other_fields", ("formula",))
+        super().__init__(
+            benchmark_name,
+            index_name=index_name,
+            **kwargs,
+        )
+
+    def get_prop_calc(self, calculator: str | Calculator, **kwargs: Any) -> PropCalc:
+        """
+        Returns the interface calculator used for the benchmark.
+
+        Args:
+            calculator: ASE calculator or model name.
+            **kwargs: Merged into ``InterfaceCalc`` (defaults ``adhesion_energy=True``, ``relax_bulk=False``,
+                ``relax_interface=False``, ``relax_slab=False``).
+
+        Returns:
+            Configured ``InterfaceCalc``.
+        """
+        defaults: dict[str, Any] = {
+            "adhesion_energy": True,
+            "relax_bulk": False,
+            "relax_interface": False,
+            "relax_slab": False,
+        }
+        return InterfaceCalc(calculator, **(defaults | kwargs))
+
+    def process_result(self, result: dict | None, model_name: str) -> dict:
+        """
+        Converts each benchmark property from eV/A^2 to J/m^2. If the result is None, NaN is returned for each.
+
+        Args:
+            result: ``InterfaceCalc`` output or None.
+            model_name: Column suffix for predictions.
+
+        Returns:
+            ``{property}_{model_name}`` in J/m^2 for each benchmark property.
+        """
+        return {
+            f"{p}_{model_name}": result[p] * eVA2ToJm2 if result is not None else float("nan") for p in self.properties
         }
 
 
