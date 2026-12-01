@@ -359,8 +359,19 @@ There is no substitute for benchmarking on the property you actually care about 
 
 ## Citing
 
-A manuscript on `MatCalc` is currently in the works. In the meantime, please see [`citation.cff`](citation.cff) or the GitHub
-sidebar for a BibTeX and APA citation.
+If you use MatCalc, please cite the following paper:
+
+```bibtex
+@misc{liu2026matcalcworkflowharnessmaterials,
+      title={MatCalc: A Workflow Harness for Materials Property Calculation and Benchmarking},
+      author={Runze Liu and Atul C. Thakur and Mgcini Keith Phuthi and Sojung Koo and Ji Qi and Tsz Wai Ko and Andrew S. Rosen and Shyue Ping Ong},
+      year={2026},
+      eprint={2611.40407},
+      archivePrefix={arXiv},
+      primaryClass={cond-mat.mtrl-sci},
+      url={https://arxiv.org/abs/2611.40407},
+}
+```
 
 [MAML]: https://materialyzeai.github.io/maml/
 [MatGL]: https://matgl.ai
