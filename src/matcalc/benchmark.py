@@ -666,15 +666,15 @@ class PhononBenchmark(Benchmark):
 
         Args:
             calculator: ASE calculator or model name.
-            **kwargs: Merged into ``PhononCalc`` (defaults ``fmax=0.05``, no phonon YAML, ``supercell_matrix=None``,
-                ``mesh=None``).
+            **kwargs: Merged into ``PhononCalc`` (defaults ``fmax=0.05``, ``min_length=15.0`` Å, no phonon YAML,
+                ``supercell_matrix=None``, ``mesh=None``).
 
         Returns:
             ``PhononCalc`` instance.
         """
         kwargs.setdefault("supercell_matrix", None)
         kwargs.setdefault("mesh", None)
-        defaults: dict[str, Any] = {"fmax": 0.05, "write_phonon": False}
+        defaults: dict[str, Any] = {"fmax": 0.05, "min_length": 15.0, "write_phonon": False}
         return PhononCalc(calculator, **(defaults | kwargs))
 
     def process_result(self, result: dict | None, model_name: str) -> dict:
