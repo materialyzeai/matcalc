@@ -305,7 +305,7 @@ def test_phonon_calc_invalid_rattle_method(matpes_calculator: PESCalculator) -> 
 
 def test_phonon_calc_rattle_temperature(Si: Structure, matpes_calculator: PESCalculator) -> None:
     phonon_calc = PhononCalc(calculator=matpes_calculator, supercell_matrix=((2, 0, 0), (0, 2, 0), (0, 0, 2)))
-    phonon, _, _ = phonon_calc._run_phonopy(Si)  # noqa: SLF001
+    phonon, _, _ = phonon_calc._run_phonopy(Si, phonon_calc.supercell_matrix, phonon_calc.mesh)  # noqa: SLF001
     disp_300 = _phonon_rattle(phonon, 0.01, np.random.RandomState(0), temperature=300.0)
     disp_1200 = _phonon_rattle(phonon, 0.5, np.random.RandomState(0), temperature=1200.0)
     assert_allclose(disp_1200, 2 * disp_300)  # amplitudes scale with sqrt(T), stdev is unused
@@ -344,6 +344,28 @@ def test_phonon_calc_mesh(Si: Structure, matpes_calculator: PESCalculator) -> No
         cv = result["thermal_properties"]["heat_capacity"][-1]
         assert cv != cv_default
         assert cv == pytest.approx(cv_default, rel=2e-2)
+
+
+def test_phonon_calc_structure_settings(Si: Structure, matpes_calculator: PESCalculator) -> None:
+    """A supercell matrix and q-point mesh given with the structure take precedence over those of the calculator."""
+    phonon_calc = PhononCalc(
+        calculator=matpes_calculator,
+        supercell_matrix=((2, 0, 0), (0, 2, 0), (0, 0, 2)),
+        mesh=(6, 6, 6),
+        relax_structure=False,
+        t_step=100,
+        t_max=300,
+        write_phonon=False,
+    )
+    supercell_matrix = ((2, 0, 0), (0, 2, 0), (0, 0, 1))
+    phonon = phonon_calc.calc({"structure": Si, "supercell_matrix": supercell_matrix, "mesh": (5, 5, 5)})["phonon"]
+    assert phonon.supercell_matrix.tolist() == [list(row) for row in supercell_matrix]
+    assert phonon.mesh.mesh_numbers.tolist() == [5, 5, 5]
+
+    # Without settings in the input, those of the calculator are used.
+    phonon = phonon_calc.calc(Si)["phonon"]
+    assert phonon.supercell_matrix.tolist() == [[2, 0, 0], [0, 2, 0], [0, 0, 2]]
+    assert phonon.mesh.mesh_numbers.tolist() == [6, 6, 6]
 
 
 def test_qha_calc_phonon_mesh(Si: Structure, matpes_calculator: PESCalculator) -> None:

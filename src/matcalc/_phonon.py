@@ -215,7 +215,9 @@ class PhononCalc(PropCalc):
         """Compute phonons and thermal properties with phonopy.
 
         Args:
-            structure: Pymatgen structure, ASE atoms, or dict with structure keys.
+            structure: Pymatgen structure, ASE atoms, or dict with structure keys. A dict may also hold
+                ``supercell_matrix`` and ``mesh`` for this structure, which then take precedence over the values
+                given at initialization.
 
         Returns:
             Dict with ``phonon`` (``phonopy.Phonopy``), ``thermal_properties`` (phonopy thermal
@@ -233,20 +235,22 @@ class PhononCalc(PropCalc):
         supercells of several phonon calculations can be evaluated together (as ``QHACalc`` does across volumes).
 
         Args:
-            structure: Pymatgen structure, ASE atoms, or dict with structure keys.
+            structure: Pymatgen structure, ASE atoms, or dict with structure keys, optionally with
+                ``supercell_matrix`` and ``mesh`` as in :meth:`calc`.
 
         Returns:
             The calculation up to the force evaluation.
         """
         result = super().calc(structure)
         structure_in: Structure = to_pmg_structure(result["final_structure"])
+        supercell_matrix = result.get("supercell_matrix", self.supercell_matrix)
 
         if self.relax_structure:
             logger.info("Relaxing input structure before phonon calculation")
             result |= self._relax_structure(structure_in)
             structure_in = result["final_structure"]
 
-        phonon, disp_supercells = self._build_phonopy(structure_in)
+        phonon, disp_supercells = self._build_phonopy(structure_in, supercell_matrix)
         return PhononSetup(result=result, structure=structure_in, phonon=phonon, disp_supercells=disp_supercells)
 
     def finalize(self, setup: PhononSetup, forces: Sequence[np.ndarray] | None = None) -> dict:
@@ -266,13 +270,15 @@ class PhononCalc(PropCalc):
             setup.phonon,
             setup.disp_supercells,
         )
+        supercell_matrix = result.get("supercell_matrix", self.supercell_matrix)
+        mesh = result.get("mesh", self.mesh)
         if forces is None:
             forces = self._compute_forces(disp_supercells)
-        frequencies = self._complete_phonopy(phonon, forces)
+        frequencies = self._complete_phonopy(phonon, forces, mesh)
 
         if self.fix_imaginary_attempts > 0 and np.any(frequencies < self.imaginary_freq_tol):
             relax_result, phonon, frequencies, disp_supercells = self._resolve_imaginary_modes(
-                structure_in, phonon, frequencies, disp_supercells
+                structure_in, phonon, frequencies, disp_supercells, supercell_matrix, mesh
             )
             result |= relax_result
             structure_in = result["final_structure"]
@@ -313,17 +319,21 @@ class PhononCalc(PropCalc):
             "_units": units_map,
         }
 
-    def _run_phonopy(self, structure: Structure) -> tuple[phonopy.Phonopy, np.ndarray, list[Structure]]:
+    def _run_phonopy(
+        self, structure: Structure, supercell_matrix: ArrayLike | None, mesh: Sequence[int] | float | None
+    ) -> tuple[phonopy.Phonopy, np.ndarray, list[Structure]]:
         """Build a Phonopy object, run force calculations, and return (phonon, frequencies, disp_supercells).
 
         Args:
             structure: Pymatgen structure.
+            supercell_matrix: Supercell matrix, or None to derive it from ``min_length``.
+            mesh: q-point mesh, or None for the phonopy default.
 
         Returns:
             Tuple of (phonon, frequencies, disp_supercells).
         """
-        phonon, disp_supercells = self._build_phonopy(structure)
-        frequencies = self._complete_phonopy(phonon, self._compute_forces(disp_supercells))
+        phonon, disp_supercells = self._build_phonopy(structure, supercell_matrix)
+        frequencies = self._complete_phonopy(phonon, self._compute_forces(disp_supercells), mesh)
         return phonon, frequencies, disp_supercells
 
     def _compute_forces(self, disp_supercells: list[Structure]) -> list[np.ndarray]:
@@ -331,18 +341,21 @@ class PhononCalc(PropCalc):
         logger.info("Computing forces on %d displaced supercells", len(disp_supercells))
         return calc_forces(disp_supercells, self.calculator, batch_size=self.batch_size)
 
-    def _build_phonopy(self, structure: Structure) -> tuple[phonopy.Phonopy, list[Structure]]:
+    def _build_phonopy(
+        self, structure: Structure, supercell_matrix: ArrayLike | None
+    ) -> tuple[phonopy.Phonopy, list[Structure]]:
         """Build a Phonopy object with displacements generated.
 
         Args:
             structure: Pymatgen structure.
+            supercell_matrix: Supercell matrix, or None to derive it from ``min_length``.
 
         Returns:
             Tuple of (phonon, disp_supercells).
         """
         cell = get_phonopy_structure(structure)
-        if self.supercell_matrix is not None:
-            supercell_matrix = np.array(self.supercell_matrix, dtype=int)
+        if supercell_matrix is not None:
+            supercell_matrix = np.array(supercell_matrix, dtype=int)
         else:
             supercell_matrix = np.diag(np.ceil(self.min_length / np.array(structure.lattice.abc)).astype(int))
 
@@ -360,22 +373,25 @@ class PhononCalc(PropCalc):
         ]
         return phonon, disp_supercells
 
-    def _complete_phonopy(self, phonon: phonopy.Phonopy, forces: Sequence[np.ndarray]) -> np.ndarray:
+    def _complete_phonopy(
+        self, phonon: phonopy.Phonopy, forces: Sequence[np.ndarray], mesh: Sequence[int] | float | None
+    ) -> np.ndarray:
         """Set the forces, produce the force constants and run the mesh.
 
         Args:
             phonon: Phonopy object from :meth:`_build_phonopy`.
             forces: Forces (eV/Å) on its displaced supercells.
+            mesh: q-point mesh, or None for the phonopy default.
 
         Returns:
             Mesh frequencies (THz).
         """
         phonon.forces = list(forces)
         phonon.produce_force_constants()
-        if self.mesh is None:
+        if mesh is None:
             phonon.run_mesh(with_eigenvectors=True, is_gamma_center=self.is_gamma_center)
         else:
-            phonon.run_mesh(self.mesh, with_eigenvectors=True, is_gamma_center=self.is_gamma_center)
+            phonon.run_mesh(mesh, with_eigenvectors=True, is_gamma_center=self.is_gamma_center)
         if phonon.mesh is None:
             raise RuntimeError("phonon.mesh is None after run_mesh")
         return phonon.mesh.frequencies  # type: ignore[union-attr]
@@ -409,6 +425,8 @@ class PhononCalc(PropCalc):
         phonon: phonopy.Phonopy,
         frequencies: np.ndarray,
         disp_supercells: list,
+        supercell_matrix: ArrayLike | None,
+        mesh: Sequence[int] | float | None,
     ) -> tuple[dict, phonopy.Phonopy, np.ndarray, list[Structure]]:
         """Attempt to resolve imaginary modes by rattling and re-relaxing.
 
@@ -417,6 +435,8 @@ class PhononCalc(PropCalc):
             phonon: Phonopy object from the most recent build.
             frequencies: Frequencies from the most recent mesh run.
             disp_supercells: Displaced supercells from the most recent build.
+            supercell_matrix: Supercell matrix of the phonon calculations.
+            mesh: q-point mesh of the phonon calculations.
 
         Returns:
             Updated (RelaxCalc dictionary, phonon, frequencies, disp_supercells).
@@ -439,7 +459,7 @@ class PhononCalc(PropCalc):
             structure_in = relax_result["final_structure"]
 
             logger.info("Recomputing phonons after correction attempt %d", attempt + 1)
-            phonon, frequencies, disp_supercells = self._run_phonopy(structure_in)
+            phonon, frequencies, disp_supercells = self._run_phonopy(structure_in, supercell_matrix, mesh)
 
             if np.any(frequencies < self.imaginary_freq_tol):
                 logger.info(
