@@ -16,6 +16,7 @@ from pymatgen.core import Lattice, Structure
 import matcalc.benchmark
 from matcalc import LAMMPSCalculator, PropCalc, RelaxCalc
 from matcalc.benchmark import (
+    BarrierBenchmark,
     BenchmarkSuite,
     CheckpointFile,
     ElasticityBenchmark,
@@ -138,6 +139,13 @@ def test_gb_benchmark(matpes_calculator: PESCalculator) -> None:
     results = benchmark.run(matpes_calculator, "toy", n_jobs=1)
     assert len(results) == 2
     assert np.abs(results["gamma_GB_toy"] - results["gamma_GB_DFT"]).mean() == pytest.approx(0.0543, abs=1e-2)
+
+
+def test_barrier_benchmark(matpes_calculator: PESCalculator) -> None:
+    benchmark = BarrierBenchmark(seed=834, n_samples=1)
+    results = benchmark.run(matpes_calculator, "toy", n_jobs=1)
+    assert len(results) == 1
+    assert np.abs(results["E_m_toy"] - results["E_m_DFT"]).mean() == pytest.approx(0.0430, abs=1e-2)
 
 
 def test_softening_benchmark(matpes_calculator: PESCalculator) -> None:
@@ -395,3 +403,20 @@ def test_gb_benchmark_rescaling(tmp_path: Path, Cu: Structure) -> None:
         EMT(), "emt", n_jobs=1, include_full_results=True
     )
     assert results["final_grain_boundary"][0].lattice == (fcc * (1, 1, 3)).lattice
+
+
+@pytest.mark.ase_only(reason="uses ASE's EMT calculator, which has no LAMMPS representation")
+def test_barrier_benchmark_endpoints(tmp_path: Path, Cu: Structure) -> None:
+    # One step converges the band, whose moving image is fcc Cu, but not the displaced endpoints. EMT fails for Li.
+    images = {"image00": Cu.copy().perturb(0.1, seed=0), "image01": Cu, "image02": Cu.copy().perturb(0.1, seed=1)}
+    li_images = {key: image.copy().replace_species({"Cu": "Li"}) for key, image in images.items()}
+    entries = [{"edge_id": i, "structure": s, "migration_barrier": 0.1} for i, s in enumerate((images, li_images))]
+    path = tmp_path / "barrier-bench.json.gz"
+    dumpfn(entries, path)
+
+    benchmark = BarrierBenchmark(benchmark_name=path, max_steps=1)
+    results = benchmark.run(EMT(), "emt", n_jobs=1, include_full_results=True)
+    assert results["converged"][0]
+    assert list(results["converged_emt"]) == [False, False]
+    assert np.isfinite(results["E_m_emt"][0])
+    assert np.isnan(results["E_m_emt"][1])
