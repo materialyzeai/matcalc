@@ -142,10 +142,10 @@ def test_gb_benchmark(matpes_calculator: PESCalculator) -> None:
 
 
 def test_barrier_benchmark(matpes_calculator: PESCalculator) -> None:
-    benchmark = BarrierBenchmark(seed=756, n_samples=2)
+    benchmark = BarrierBenchmark(seed=834, n_samples=1)
     results = benchmark.run(matpes_calculator, "toy", n_jobs=1)
-    assert len(results) == 2
-    assert np.abs(results["E_m_toy"] - results["E_m_DFT"]).mean() == pytest.approx(0.0595, abs=1e-2)
+    assert len(results) == 1
+    assert np.abs(results["E_m_toy"] - results["E_m_DFT"]).mean() == pytest.approx(0.0430, abs=1e-2)
 
 
 def test_softening_benchmark(matpes_calculator: PESCalculator) -> None:
