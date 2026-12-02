@@ -126,6 +126,15 @@ def test_phonon_benchmark(matpes_calculator: PESCalculator) -> None:
     assert np.abs(results["CV_toy"] - results["CV_DFT"]).mean() == pytest.approx(24.067, abs=3e-1)
 
 
+def test_phonon_benchmark_phonondb(matpes_calculator: PESCalculator) -> None:
+    benchmark = PhononBenchmark(benchmark_name="phonondb-pbe-phonon-2025.7.json.gz", seed=4, n_samples=2)
+    assert [np.diag(s["supercell_matrix"]).tolist() for s in benchmark.structures] == [[4, 4, 4], [5, 5, 3]]
+    assert [list(s["mesh"]) for s in benchmark.structures] == [[19, 19, 19], [19, 19, 15]]
+    phonon_calc = benchmark.get_prop_calc(matpes_calculator)
+    assert phonon_calc.supercell_matrix is None
+    assert phonon_calc.mesh is None
+
+
 def test_interface_benchmark(matpes_calculator: PESCalculator) -> None:
     benchmark = InterfaceBenchmark(seed=1, n_samples=3)
     results = benchmark.run(matpes_calculator, "toy", n_jobs=1)

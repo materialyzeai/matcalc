@@ -619,7 +619,8 @@ class PhononBenchmark(Benchmark):
     """
     Phonon benchmark: compares heat capacity at 300 K (configurable index) to reference data.
 
-    Wraps ``PhononCalc`` with benchmark-specific defaults and result extraction.
+    Wraps ``PhononCalc`` with benchmark-specific defaults and result extraction. The ``supercell_matrix`` and ``mesh``
+    of an entry, if present, are used for that entry.
     """
 
     def __init__(
@@ -643,11 +644,17 @@ class PhononBenchmark(Benchmark):
         kwargs.setdefault("properties", ("heat_capacity",))
         kwargs.setdefault("property_rename_map", {"heat_capacity": "CV"})
         kwargs.setdefault("other_fields", ("formula",))
+        entries = get_benchmark_data(benchmark_name) if isinstance(benchmark_name, str) else loadfn(benchmark_name)
+        settings = {e[index_name]: {k: e[k] for k in ("supercell_matrix", "mesh") if k in e} for e in entries}
         super().__init__(
             benchmark_name,
             index_name=index_name,
             **kwargs,
         )
+        self.structures = [
+            {"structure": structure, **settings[row[index_name]]} if settings[row[index_name]] else structure
+            for structure, row in zip(self.structures, self.ground_truth, strict=True)
+        ]
 
     def get_prop_calc(self, calculator: str | Calculator, **kwargs: Any) -> PropCalc:
         """
@@ -660,12 +667,15 @@ class PhononBenchmark(Benchmark):
 
         Args:
             calculator: ASE calculator or model name.
-            **kwargs: Merged into ``PhononCalc`` (defaults ``fmax=0.05``, no phonon YAML).
+            **kwargs: Merged into ``PhononCalc`` (defaults ``fmax=0.05``, ``min_length=15.0`` Å, no phonon YAML,
+                ``supercell_matrix=None``, ``mesh=None``).
 
         Returns:
             ``PhononCalc`` instance.
         """
-        defaults: dict[str, Any] = {"fmax": 0.05, "write_phonon": False}
+        kwargs.setdefault("supercell_matrix", None)
+        kwargs.setdefault("mesh", None)
+        defaults: dict[str, Any] = {"fmax": 0.05, "min_length": 15.0, "write_phonon": False}
         return PhononCalc(calculator, **(defaults | kwargs))
 
     def process_result(self, result: dict | None, model_name: str) -> dict:
