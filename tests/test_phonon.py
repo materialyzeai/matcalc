@@ -347,7 +347,16 @@ def test_phonon_calc_mesh(Si: Structure, matpes_calculator: PESCalculator) -> No
 
 
 def test_phonon_calc_structure_settings(Si: Structure, matpes_calculator: PESCalculator) -> None:
-    """A supercell matrix and q-point mesh given with the structure take precedence over those of the calculator."""
+    """A supercell matrix and q-point mesh given with the structure are used when the calculator has none."""
+    phonon_calc = PhononCalc(
+        calculator=matpes_calculator, relax_structure=False, t_step=100, t_max=300, write_phonon=False
+    )
+    supercell_matrix = ((2, 0, 0), (0, 2, 0), (0, 0, 1))
+    phonon = phonon_calc.calc({"structure": Si, "supercell_matrix": supercell_matrix, "mesh": (5, 5, 5)})["phonon"]
+    assert phonon.supercell_matrix.tolist() == [list(row) for row in supercell_matrix]
+    assert phonon.mesh.mesh_numbers.tolist() == [5, 5, 5]
+
+    # Values given at initialization are used over those given with the structure.
     phonon_calc = PhononCalc(
         calculator=matpes_calculator,
         supercell_matrix=((2, 0, 0), (0, 2, 0), (0, 0, 2)),
@@ -357,13 +366,7 @@ def test_phonon_calc_structure_settings(Si: Structure, matpes_calculator: PESCal
         t_max=300,
         write_phonon=False,
     )
-    supercell_matrix = ((2, 0, 0), (0, 2, 0), (0, 0, 1))
     phonon = phonon_calc.calc({"structure": Si, "supercell_matrix": supercell_matrix, "mesh": (5, 5, 5)})["phonon"]
-    assert phonon.supercell_matrix.tolist() == [list(row) for row in supercell_matrix]
-    assert phonon.mesh.mesh_numbers.tolist() == [5, 5, 5]
-
-    # Without settings in the input, those of the calculator are used.
-    phonon = phonon_calc.calc(Si)["phonon"]
     assert phonon.supercell_matrix.tolist() == [[2, 0, 0], [0, 2, 0], [0, 0, 2]]
     assert phonon.mesh.mesh_numbers.tolist() == [6, 6, 6]
 

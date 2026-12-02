@@ -216,8 +216,8 @@ class PhononCalc(PropCalc):
 
         Args:
             structure: Pymatgen structure, ASE atoms, or dict with structure keys. A dict may also hold
-                ``supercell_matrix`` and ``mesh`` for this structure, which then take precedence over the values
-                given at initialization.
+                ``supercell_matrix`` and ``mesh`` for this structure, which are used when the calculator was
+                initialized with None for them.
 
         Returns:
             Dict with ``phonon`` (``phonopy.Phonopy``), ``thermal_properties`` (phonopy thermal
@@ -243,7 +243,9 @@ class PhononCalc(PropCalc):
         """
         result = super().calc(structure)
         structure_in: Structure = to_pmg_structure(result["final_structure"])
-        supercell_matrix = result.get("supercell_matrix", self.supercell_matrix)
+        supercell_matrix = (
+            self.supercell_matrix if self.supercell_matrix is not None else result.get("supercell_matrix")
+        )
 
         if self.relax_structure:
             logger.info("Relaxing input structure before phonon calculation")
@@ -270,8 +272,10 @@ class PhononCalc(PropCalc):
             setup.phonon,
             setup.disp_supercells,
         )
-        supercell_matrix = result.get("supercell_matrix", self.supercell_matrix)
-        mesh = result.get("mesh", self.mesh)
+        supercell_matrix = (
+            self.supercell_matrix if self.supercell_matrix is not None else result.get("supercell_matrix")
+        )
+        mesh = self.mesh if self.mesh is not None else result.get("mesh")
         if forces is None:
             forces = self._compute_forces(disp_supercells)
         frequencies = self._complete_phonopy(phonon, forces, mesh)
