@@ -19,6 +19,7 @@ from matcalc.benchmark import (
     BarrierBenchmark,
     BenchmarkSuite,
     CheckpointFile,
+    DiffusionBenchmark,
     ElasticityBenchmark,
     EquilibriumBenchmark,
     GBBenchmark,
@@ -157,6 +158,16 @@ def test_barrier_benchmark(matpes_calculator: PESCalculator) -> None:
     results = benchmark.run(matpes_calculator, "toy", n_jobs=1)
     assert len(results) == 1
     assert np.abs(results["E_m_toy"] - results["E_m_DFT"]).mean() == pytest.approx(0.0430, abs=1e-2)
+
+
+def test_diffusion_benchmark(matpes_calculator: PESCalculator) -> None:
+    benchmark = DiffusionBenchmark(
+        seed=6857, n_samples=1, steps=20, equilibration_frames=0, analyzer_kwargs={"smoothed": False}
+    )
+    results = benchmark.run(matpes_calculator, "toy", n_jobs=1)
+    assert len(results) == 1
+    error = np.abs(np.log10(results["sigma_toy"]) - np.log10(results["sigma_DFT"])).mean()
+    assert error == pytest.approx(0.688, abs=1e-2)
 
 
 def test_softening_benchmark(matpes_calculator: PESCalculator) -> None:
@@ -435,3 +446,24 @@ def test_barrier_benchmark_endpoints(tmp_path: Path, Cu: Structure) -> None:
     assert results["converged"][0]
     assert list(results["converged_emt"]) == [False, False]
     assert np.isnan(results["E_m_emt"]).all()
+
+
+def test_diffusion_benchmark_settings(tmp_path: Path, Li2O: Structure, matpes_calculator: PESCalculator) -> None:
+    entries = [
+        {"simulation_id": 0, "formula": "Li2O", "structure": Li2O, "specie": "Li", "temperature": 600},
+        {"simulation_id": 1, "formula": "Li2O", "structure": Li2O, "temperature": 900},
+    ]
+    path = tmp_path / "diffusion-bench.json.gz"
+    dumpfn([entry | {"ionic_conductivity": 1.0} for entry in entries], path)
+    benchmark = DiffusionBenchmark(benchmark_name=path)
+    assert benchmark.structures == [
+        {"structure": Li2O, "specie": "Li", "temperature": 600},
+        {"structure": Li2O, "temperature": 900},
+    ]
+    prop_calc = benchmark.get_prop_calc(matpes_calculator)
+    assert (prop_calc.specie, prop_calc.temperature) == (None, None)
+
+    result = {"diffusivity": 1e-9, "conductivity": 3.0}
+    assert benchmark.process_result(result, "toy") == {"ionic_conductivity_toy": 3.0}
+    assert np.isnan(benchmark.process_result(result | {"diffusivity": 1e-12}, "toy")["ionic_conductivity_toy"])
+    assert np.isnan(benchmark.process_result(None, "toy")["ionic_conductivity_toy"])

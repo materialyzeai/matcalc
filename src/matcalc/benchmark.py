@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from ._base import PropCalc
 
 from ._base import _worker_thread_cap
+from ._diffusion import DiffusionCalc
 from ._elasticity import ElasticityCalc
 from ._gb import GBCalc
 from ._interface import InterfaceCalc
@@ -1017,6 +1018,77 @@ class BarrierBenchmark(Benchmark):
             inputs.append({f"image{i:02d}": image for i, image in enumerate(images)})
             endpoint_forces.append(float(max(np.abs(start["forces"]).max(), np.abs(end["forces"]).max())))
         return inputs, endpoint_forces
+
+
+class DiffusionBenchmark(Benchmark):
+    """Diffusion benchmark: compares ionic conductivities from molecular dynamics to reference data."""
+
+    calc_input_keys = ("specie", "temperature")
+
+    def __init__(
+        self,
+        index_name: str = "simulation_id",
+        benchmark_name: str | Path = "mvl-batt-pbe-diffusion-2025.5.json.gz",
+        **kwargs,  # noqa:ANN003
+    ) -> None:
+        """
+        Initializes the DiffusionBenchmark instance with the ionic conductivity as the property and the formula as an
+        additional field.
+
+        Args:
+            index_name: Primary key field name.
+            benchmark_name: Remote filename or local benchmark path.
+            **kwargs: Forwarded to ``Benchmark``.
+        """
+        kwargs.setdefault("properties", ("ionic_conductivity",))
+        kwargs.setdefault("property_rename_map", {"ionic_conductivity": "sigma"})
+        kwargs.setdefault("other_fields", ("formula",))
+        super().__init__(
+            benchmark_name,
+            index_name=index_name,
+            **kwargs,
+        )
+
+    def get_prop_calc(self, calculator: str | Calculator, **kwargs: Any) -> DiffusionCalc:
+        """
+        Returns the diffusion calculator used for the benchmark.
+
+        Args:
+            calculator: ASE calculator or model name.
+            **kwargs: Merged into ``DiffusionCalc`` (defaults ``specie=None``, ``temperature=None``,
+                ``relax_structure=False``, ``timestep=1.0``, ``steps=110_000``, ``loginterval=10``,
+                ``equilibration_frames=1000``, ``seed=42``, ``set_zero_rotation=True``).
+
+        Returns:
+            Configured ``DiffusionCalc``.
+        """
+        defaults: dict[str, Any] = {
+            "specie": None,
+            "temperature": None,
+            "relax_structure": False,
+            "timestep": 1.0,
+            "steps": 110_000,
+            "loginterval": 10,
+            "equilibration_frames": 1000,
+            "seed": 42,
+            "set_zero_rotation": True,
+        }
+        return DiffusionCalc(calculator, **(defaults | kwargs))
+
+    def process_result(self, result: dict | None, model_name: str) -> dict:
+        """
+        Extracts the ionic conductivity, or NaN if the result is None or the diffusivity is at most 1e-12 cm^2/s.
+
+        Args:
+            result: ``DiffusionCalc`` output or None.
+            model_name: Column suffix for predictions.
+
+        Returns:
+            ``ionic_conductivity_{model_name}`` in mS/cm.
+        """
+        if result is None or result["diffusivity"] <= 1e-12:  # noqa: PLR2004
+            return {f"ionic_conductivity_{model_name}": float("nan")}
+        return {f"ionic_conductivity_{model_name}": result["conductivity"]}
 
 
 class SofteningBenchmark:

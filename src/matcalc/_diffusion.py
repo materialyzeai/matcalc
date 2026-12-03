@@ -49,9 +49,9 @@ class DiffusionCalc(PropCalc):
         self,
         calculator: Calculator | str,
         *,
-        specie: str,
+        specie: str | None,
         charge: float | None = None,
-        temperature: float,
+        temperature: float | None,
         timestep: float,
         loginterval: int,
         ensemble: _ASE_ENSEMBLES = "nvt_nose_hoover",
@@ -120,7 +120,7 @@ class DiffusionCalc(PropCalc):
         self.analyzer_kwargs = analyzer_kwargs or {}
         self.md_kwargs = md_kwargs
 
-    def _build_md_calc(self) -> MDCalc:
+    def _build_md_calc(self, temperature: float) -> MDCalc:
         """Build the MD calculator with a fresh initial-velocity generator."""
         if self.ensemble.lower().startswith("npt"):
             warnings.warn(
@@ -132,7 +132,7 @@ class DiffusionCalc(PropCalc):
         return MDCalc(
             self.calculator,
             ensemble=self.ensemble,
-            temperature=self.temperature,
+            temperature=temperature,
             timestep=self.timestep,
             steps=self.steps,
             taut=self.taut * units.fs,
@@ -153,7 +153,9 @@ class DiffusionCalc(PropCalc):
             structure: Structure, ASE Atoms, or a result dict. If the dict contains
                 ``trajectory`` (ASE Atoms or pymatgen Structures), all supplied frames
                 are analysed without MD or further equilibration trimming. Set
-                temperature, timestep and loginterval to match that trajectory.
+                temperature, timestep and loginterval to match that trajectory. A dict may also hold
+                ``specie`` and ``temperature`` for this structure, which are used when the calculator was
+                initialized with None for them.
 
         Returns:
             Dict with ``diffusivity`` (tracer diffusivity, cm²/s), ``charge_diffusivity`` (cm²/s, from the
@@ -166,16 +168,20 @@ class DiffusionCalc(PropCalc):
         from pymatgen.analysis.diffusion.analyzer import DiffusionAnalyzer
 
         result = super().calc(structure)
+        specie = result.get("specie") if self.specie is None else self.specie
+        temperature = result.get("temperature") if self.temperature is None else self.temperature
+        if specie is None or temperature is None:
+            raise ValueError("specie and temperature must be given at initialization or in the input dict.")
         # Resolved before MD so that an undeterminable charge fails fast.
-        charge = self._mobile_ion_charge(to_pmg_structure(result["final_structure"]))
+        charge = self._mobile_ion_charge(to_pmg_structure(result["final_structure"]), specie)
         if "trajectory" not in result:
-            md_calc = self._build_md_calc()
+            md_calc = self._build_md_calc(temperature)
             result.update(md_calc.calc(result))
         trajectory = [to_pmg_structure(frame) for frame in result["trajectory"]]
         analyzer = DiffusionAnalyzer.from_structures(
             trajectory,
-            specie=self.specie,
-            temperature=self.temperature,
+            specie=specie,
+            temperature=temperature,
             time_step=self.timestep,  # type: ignore[arg-type]
             step_skip=self.loginterval,
             **self.analyzer_kwargs,
@@ -183,11 +189,9 @@ class DiffusionCalc(PropCalc):
         diffusivity = float(analyzer.diffusivity)
         # Nernst-Einstein with the tracer diffusivity. DiffusionAnalyzer.conductivity takes the charge of an
         # undecorated element from its last subshell occupancy, e.g. 10 for Ag/Cu, 4 for O and 5 for F.
-        n_mobile = sum(site.specie.symbol == self.specie for site in trajectory[0])
+        n_mobile = sum(site.specie.symbol == specie for site in trajectory[0])
         volume = trajectory[0].volume * 1e-24  # cm^3
-        conductivity = (
-            1000 * n_mobile / volume * charge**2 * constants.e**2 * diffusivity / (constants.k * self.temperature)
-        )
+        conductivity = 1000 * n_mobile / volume * charge**2 * constants.e**2 * diffusivity / (constants.k * temperature)
         result["diffusivity"] = diffusivity
         result["charge_diffusivity"] = float(getattr(analyzer, "chg_diffusivity", np.nan))
         result["haven_ratio"] = float(getattr(analyzer, "haven_ratio", np.nan))
@@ -203,27 +207,25 @@ class DiffusionCalc(PropCalc):
         )
         return result
 
-    def _mobile_ion_charge(self, structure: Structure) -> float:
+    def _mobile_ion_charge(self, structure: Structure, specie: str) -> float:
         """Charge of the mobile ion for the conductivity, as described for ``charge`` in ``__init__``."""
         if self.charge is not None:
             return self.charge
-        oxi_states = {
-            getattr(site.specie, "oxi_state", None) for site in structure if site.specie.symbol == self.specie
-        }
+        oxi_states = {getattr(site.specie, "oxi_state", None) for site in structure if site.specie.symbol == specie}
         if len(oxi_states) == 1 and (oxi_state := oxi_states.pop()):
             return oxi_state
         try:
             guesses = structure.composition.element_composition.oxi_state_guesses(max_sites=-50)
         except ValueError:  # reduced composition above 50 atoms
             guesses = ()
-        if guesses and guesses[0].get(self.specie):
-            return guesses[0][self.specie]
-        common = Element(self.specie).common_oxidation_states
+        if guesses and guesses[0].get(specie):
+            return guesses[0][specie]
+        common = Element(specie).common_oxidation_states
         if not common:
-            raise ValueError(f"Cannot determine the charge of {self.specie}; pass it as charge.")
+            raise ValueError(f"Cannot determine the charge of {specie}; pass it as charge.")
         warnings.warn(
             f"No charge-balanced oxidation states for {structure.composition.reduced_formula}; using the "
-            f"common oxidation state {common[0]} of {self.specie} for the conductivity. Pass charge to override.",
+            f"common oxidation state {common[0]} of {specie} for the conductivity. Pass charge to override.",
             UserWarning,
             stacklevel=3,
         )
