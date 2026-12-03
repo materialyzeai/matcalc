@@ -626,6 +626,25 @@ class ElasticityBenchmark(Benchmark):
         kwargs.setdefault("units_GPa", True)
         return ElasticityCalc(calculator, **kwargs)
 
+    def process_result(self, result: dict | None, model_name: str) -> dict:
+        """
+        Processes the result dictionary containing bulk and shear modulus values, adjusts
+        them by multiplying with a predefined conversion factor, and formats the keys
+        according to the provided model name. If the result is None, default values of
+        NaN are returned for both bulk and shear modulus.
+
+        Args:
+            result: ``ElasticityCalc`` output or None.
+            model_name: Column suffix for predictions.
+
+        Returns:
+            K and G in GPa as ``bulk_modulus_vrh_{model}``, ``shear_modulus_vrh_{model}``.
+        """
+        return {
+            f"bulk_modulus_vrh_{model_name}": (result["bulk_modulus_vrh"] if result is not None else float("nan")),
+            f"shear_modulus_vrh_{model_name}": (result["shear_modulus_vrh"] if result is not None else float("nan")),
+        }
+
 
 class PhononBenchmark(Benchmark):
     """
