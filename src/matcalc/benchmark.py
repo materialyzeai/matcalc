@@ -556,7 +556,7 @@ class ElasticityBenchmark(Benchmark):
     def __init__(
         self,
         index_name: str = "mp_id",
-        benchmark_name: str | Path = "mp-binary-pbe-elasticity-2025.1.json.gz",
+        benchmark_name: str | Path = "mp-pbe-elasticity-2025.3.json.gz",
         **kwargs,  # noqa:ANN003
     ) -> None:
         """
@@ -617,7 +617,7 @@ class ElasticityBenchmark(Benchmark):
 
 class PhononBenchmark(Benchmark):
     """
-    Phonon benchmark: compares heat capacity at 300 K (configurable index) to reference data.
+    Phonon benchmark: compares the heat capacity per atom at 300 K (configurable index) to reference data.
 
     Wraps ``PhononCalc`` with benchmark-specific defaults and result extraction. The ``supercell_matrix`` and ``mesh``
     of an entry, if present, are used for that entry.
@@ -651,6 +651,9 @@ class PhononBenchmark(Benchmark):
             index_name=index_name,
             **kwargs,
         )
+        key = f"heat_capacity_{kwargs.get('suffix_ground_truth', 'DFT')}"
+        for structure, row in zip(self.structures, self.ground_truth, strict=True):
+            row[key] /= len(structure)
         self.structures = [
             {"structure": structure, **settings[row[index_name]]} if settings[row[index_name]] else structure
             for structure, row in zip(self.structures, self.ground_truth, strict=True)
@@ -687,16 +690,13 @@ class PhononBenchmark(Benchmark):
             model_name: Column suffix.
 
         Returns:
-            ``heat_capacity_{model_name}`` at 300 K, interpolated on the thermal-properties temperature grid.
+            ``heat_capacity_{model_name}`` per atom at 300 K, interpolated on the thermal-properties temperature grid.
         """
         if result is None:
             return {f"heat_capacity_{model_name}": float("nan")}
         thermal_properties = result["thermal_properties"]
-        return {
-            f"heat_capacity_{model_name}": float(
-                np.interp(300, thermal_properties["temperatures"], thermal_properties["heat_capacity"])
-            )
-        }
+        heat_capacity = np.interp(300, thermal_properties["temperatures"], thermal_properties["heat_capacity"])
+        return {f"heat_capacity_{model_name}": float(heat_capacity) / len(result["final_structure"])}
 
 
 class InterfaceBenchmark(Benchmark):

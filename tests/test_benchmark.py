@@ -76,7 +76,9 @@ def test_equilibrium_benchmark(matpes_calculator: PESCalculator) -> None:
 
 
 def test_elasticity_benchmark(matpes_calculator: PESCalculator) -> None:
-    benchmark = ElasticityBenchmark(seed=101, n_samples=3)
+    assert len(ElasticityBenchmark().ground_truth) == 12122
+
+    benchmark = ElasticityBenchmark(benchmark_name="mp-binary-pbe-elasticity-2025.1.json.gz", seed=101, n_samples=3)
     chkpt_file = "checkpoint.json"
 
     results = benchmark.run(
@@ -123,7 +125,7 @@ def test_phonon_benchmark(matpes_calculator: PESCalculator) -> None:
     benchmark = PhononBenchmark(seed=5, n_samples=3, min_length=10.0)
     results = benchmark.run(matpes_calculator, "toy", n_jobs=1)
     assert len(results) == 3
-    assert np.abs(results["CV_toy"] - results["CV_DFT"]).mean() == pytest.approx(24.067, abs=3e-1)
+    assert np.abs(results["CV_toy"] - results["CV_DFT"]).mean() == pytest.approx(1.233, abs=2e-2)
 
 
 def test_phonon_benchmark_phonondb(matpes_calculator: PESCalculator) -> None:
@@ -375,8 +377,13 @@ def test_phonon_process_result_temperature_grid(local_dataset: Path) -> None:
     # Heat capacity must be taken at 300 K even on a non-default temperature grid.
     benchmark = PhononBenchmark(benchmark_name=local_dataset, n_samples=1)
     temperatures = np.arange(0, 1001, 50.0)
-    result = {"thermal_properties": {"temperatures": temperatures, "heat_capacity": 0.1 * temperatures}}
-    assert benchmark.process_result(result, "toy")["heat_capacity_toy"] == pytest.approx(30.0)
+    result = {
+        "final_structure": benchmark.structures[0],
+        "thermal_properties": {"temperatures": temperatures, "heat_capacity": 0.1 * temperatures},
+    }
+    assert benchmark.process_result(result, "toy")["heat_capacity_toy"] == pytest.approx(
+        30.0 / len(benchmark.structures[0])
+    )
     assert np.isnan(benchmark.process_result(None, "toy")["heat_capacity_toy"])
 
 
