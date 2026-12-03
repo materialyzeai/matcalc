@@ -465,5 +465,5 @@ def test_diffusion_benchmark_settings(tmp_path: Path, Li2O: Structure, matpes_ca
 
     result = {"diffusivity": 1e-9, "conductivity": 3.0}
     assert benchmark.process_result(result, "toy") == {"ionic_conductivity_toy": 3.0}
-    assert np.isnan(benchmark.process_result(result | {"diffusivity": 1e-12}, "toy")["ionic_conductivity_toy"])
+    assert np.isnan(benchmark.process_result(result | {"diffusivity": 1e-15 / 60}, "toy")["ionic_conductivity_toy"])
     assert np.isnan(benchmark.process_result(None, "toy")["ionic_conductivity_toy"])

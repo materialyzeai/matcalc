@@ -1077,7 +1077,8 @@ class DiffusionBenchmark(Benchmark):
 
     def process_result(self, result: dict | None, model_name: str) -> dict:
         """
-        Extracts the ionic conductivity, or NaN if the result is None or the diffusivity is at most 1e-12 cm^2/s.
+        Extracts the ionic conductivity, or NaN if the result is None or the slope of the mean-squared displacement is
+        not positive.
 
         Args:
             result: ``DiffusionCalc`` output or None.
@@ -1086,7 +1087,8 @@ class DiffusionBenchmark(Benchmark):
         Returns:
             ``ionic_conductivity_{model_name}`` in mS/cm.
         """
-        if result is None or result["diffusivity"] <= 1e-12:  # noqa: PLR2004
+        # DiffusionAnalyzer clamps a non-positive slope to 1e-15 A^2/fs, i.e. a diffusivity of 1e-15 / 60 cm^2/s.
+        if result is None or result["diffusivity"] <= 1e-15 / 60:
             return {f"ionic_conductivity_{model_name}": float("nan")}
         return {f"ionic_conductivity_{model_name}": result["conductivity"]}
 
