@@ -179,11 +179,16 @@ class Benchmark(metaclass=abc.ABCMeta):
         properties: Target property keys to compare.
         other_fields: Extra benchmark fields copied into each row.
         index_name: Primary key column (e.g. material id).
-        structures: Pymatgen structures in benchmark order.
+        structures: ``PropCalc`` inputs in benchmark order.
         kwargs: Kwargs forwarded to ``get_prop_calc``.
         property_rename_map: Optional column renames on the results frame.
         ground_truth: List of dict rows (converted to DataFrame in ``run``).
+        calc_input_keys: Entry keys passed to the ``PropCalc`` together with the ``structure``.
+        unit_conversion: Factor from the units of the ``PropCalc`` output to those of the reference data.
     """
+
+    calc_input_keys: tuple[str, ...] = ()
+    unit_conversion: float = 1.0
 
     def __init__(
         self,
@@ -229,7 +234,7 @@ class Benchmark(metaclass=abc.ABCMeta):
                 row[f"{prop}_{suffix_ground_truth}"] = entry[prop]
             rows.append(row)
 
-            structures.append(entry["structure"])
+            structures.append(self.get_calc_input(entry))
 
         self.properties = properties
         self.other_fields = other_fields
@@ -238,6 +243,21 @@ class Benchmark(metaclass=abc.ABCMeta):
         self.kwargs = kwargs
         self.property_rename_map = property_rename_map or {}
         self.ground_truth = rows
+
+    def get_calc_input(self, entry: dict[str, Any]) -> Any:
+        """
+        Returns the ``PropCalc`` input of a benchmark entry.
+
+        Args:
+            entry: Benchmark entry.
+
+        Returns:
+            The ``structure`` of the entry, or, if ``calc_input_keys`` is set, a dict of the ``structure`` and the
+            ``calc_input_keys`` present in the entry.
+        """
+        if not self.calc_input_keys:
+            return entry["structure"]
+        return {"structure": entry["structure"]} | {k: entry[k] for k in self.calc_input_keys if k in entry}
 
     @abc.abstractmethod
     def get_prop_calc(self, calculator: str | Calculator, **kwargs: Any) -> PropCalc:
@@ -255,25 +275,35 @@ class Benchmark(metaclass=abc.ABCMeta):
             Configured ``PropCalc`` instance.
         """
 
-    @abc.abstractmethod
     def process_result(self, result: dict | None, model_name: str) -> dict:
         """
-        Implements post-processing of results. A default implementation is provided that simply appends the model name
-        as a suffix to the key of the input dictionary for all properties. Subclasses can override this method to
-        provide more sophisticated processing.
+        Returns each benchmark property in the units of the reference data, or NaN for each if the result is None.
 
         Args:
             result: Output dict from ``PropCalc.calc``, or None on failure.
             model_name: Suffix tag for predicted columns.
 
         Returns:
-            Flat dict mapping ``{prop}_{model_name}`` to values (or None).
+            ``{property}_{model_name}`` for each benchmark property.
         """
-        return (
-            {f"{k}_{model_name}": result[k] for k in self.properties}
-            if result is not None
-            else {f"{k}_{model_name}": None for k in self.properties}
-        )
+        return {
+            f"{p}_{model_name}": result[p] * self.unit_conversion if result is not None else float("nan")
+            for p in self.properties
+        }
+
+    def prepare_inputs(self, prop_calc: Any, structures: list[Any], n_jobs: int | None) -> list[Any]:  # noqa: ARG002
+        """
+        Returns the ``PropCalc`` inputs of the entries to be calculated. None gives a NaN row.
+
+        Args:
+            prop_calc: ``PropCalc`` from ``get_prop_calc``.
+            structures: Inputs of the entries to be calculated, in benchmark order.
+            n_jobs: ``joblib`` parallelism.
+
+        Returns:
+            ``structures``.
+        """
+        return structures
 
     def run(
         self,
@@ -325,6 +355,7 @@ class Benchmark(metaclass=abc.ABCMeta):
             structures = list(self.structures)
 
         prop_calc = self.get_prop_calc(calculator, **self.kwargs)
+        structures = self.prepare_inputs(prop_calc, structures, n_jobs)
         # We make use of the generator from prop_calc.calc_many to do this in a memory efficient manner.
         # allow_errors typically should be true since some of the calculations may fail.
         for row, d in tqdm(
@@ -595,25 +626,6 @@ class ElasticityBenchmark(Benchmark):
         kwargs.setdefault("units_GPa", True)
         return ElasticityCalc(calculator, **kwargs)
 
-    def process_result(self, result: dict | None, model_name: str) -> dict:
-        """
-        Processes the result dictionary containing bulk and shear modulus values, adjusts
-        them by multiplying with a predefined conversion factor, and formats the keys
-        according to the provided model name. If the result is None, default values of
-        NaN are returned for both bulk and shear modulus.
-
-        Args:
-            result: ``ElasticityCalc`` output or None.
-            model_name: Column suffix for predictions.
-
-        Returns:
-            K and G in GPa as ``bulk_modulus_vrh_{model}``, ``shear_modulus_vrh_{model}``.
-        """
-        return {
-            f"bulk_modulus_vrh_{model_name}": (result["bulk_modulus_vrh"] if result is not None else float("nan")),
-            f"shear_modulus_vrh_{model_name}": (result["shear_modulus_vrh"] if result is not None else float("nan")),
-        }
-
 
 class PhononBenchmark(Benchmark):
     """
@@ -622,6 +634,8 @@ class PhononBenchmark(Benchmark):
     Wraps ``PhononCalc`` with benchmark-specific defaults and result extraction. The ``supercell_matrix`` and ``mesh``
     of an entry, if present, are used for that entry.
     """
+
+    calc_input_keys = ("supercell_matrix", "mesh")
 
     def __init__(
         self,
@@ -644,8 +658,6 @@ class PhononBenchmark(Benchmark):
         kwargs.setdefault("properties", ("heat_capacity",))
         kwargs.setdefault("property_rename_map", {"heat_capacity": "CV"})
         kwargs.setdefault("other_fields", ("formula",))
-        entries = get_benchmark_data(benchmark_name) if isinstance(benchmark_name, str) else loadfn(benchmark_name)
-        settings = {e[index_name]: {k: e[k] for k in ("supercell_matrix", "mesh") if k in e} for e in entries}
         super().__init__(
             benchmark_name,
             index_name=index_name,
@@ -653,11 +665,7 @@ class PhononBenchmark(Benchmark):
         )
         key = f"heat_capacity_{kwargs.get('suffix_ground_truth', 'DFT')}"
         for structure, row in zip(self.structures, self.ground_truth, strict=True):
-            row[key] /= len(structure)
-        self.structures = [
-            {"structure": structure, **settings[row[index_name]]} if settings[row[index_name]] else structure
-            for structure, row in zip(self.structures, self.ground_truth, strict=True)
-        ]
+            row[key] /= len(structure["structure"])
 
     def get_prop_calc(self, calculator: str | Calculator, **kwargs: Any) -> PropCalc:
         """
@@ -709,6 +717,8 @@ class InterfaceBenchmark(Benchmark):
     adhesion energy and the interfacial energy as defined there. The reference values and the predictions are in J/m^2.
     """
 
+    unit_conversion = eVA2ToJm2
+
     def __init__(
         self,
         index_name: str = "interface_id",
@@ -753,21 +763,6 @@ class InterfaceBenchmark(Benchmark):
         }
         return InterfaceCalc(calculator, **(defaults | kwargs))
 
-    def process_result(self, result: dict | None, model_name: str) -> dict:
-        """
-        Converts each benchmark property from eV/A^2 to J/m^2. If the result is None, NaN is returned for each.
-
-        Args:
-            result: ``InterfaceCalc`` output or None.
-            model_name: Column suffix for predictions.
-
-        Returns:
-            ``{property}_{model_name}`` in J/m^2 for each benchmark property.
-        """
-        return {
-            f"{p}_{model_name}": result[p] * eVA2ToJm2 if result is not None else float("nan") for p in self.properties
-        }
-
 
 class GBBenchmark(Benchmark):
     """
@@ -777,6 +772,8 @@ class GBBenchmark(Benchmark):
     rescaled to the bulk lattice relaxed with the model before ``GBCalc`` computes its energy. The reference values and
     the predictions are in J/m^2.
     """
+
+    unit_conversion = eVA2ToJm2
 
     def __init__(
         self,
@@ -816,46 +813,15 @@ class GBBenchmark(Benchmark):
         kwargs.setdefault("fmax", 0.05)
         return GBCalc(calculator, **kwargs)
 
-    def process_result(self, result: dict | None, model_name: str) -> dict:
-        """
-        Converts each benchmark property from eV/A^2 to J/m^2. If the result is None, NaN is returned for each.
-
-        Args:
-            result: ``GBCalc`` output or None.
-            model_name: Column suffix for predictions.
-
-        Returns:
-            ``{property}_{model_name}`` in J/m^2 for each benchmark property.
-        """
-        return {
-            f"{p}_{model_name}": result[p] * eVA2ToJm2 if result is not None else float("nan") for p in self.properties
-        }
-
-    def run(self, calculator: str | Calculator, model_name: str, **kwargs: Any) -> pd.DataFrame:
-        """
-        Runs the benchmark with ``calculator``.
-
-        Args:
-            calculator: ASE calculator or model name.
-            model_name: Label for predicted columns.
-            **kwargs: Forwarded to ``Benchmark.run``.
-
-        Returns:
-            DataFrame of ground-truth rows plus model predictions.
-        """
-        gb_calc = self.get_prop_calc(calculator, **self.kwargs)
-        stored, self.structures = self.structures, self._prepare_inputs(gb_calc, kwargs.get("n_jobs", -1))
-        try:
-            return super().run(gb_calc.calculator, model_name, **kwargs)
-        finally:
-            self.structures = stored
-
-    def _prepare_inputs(self, gb_calc: GBCalc, n_jobs: int | None) -> list[dict[str, Any] | None]:
+    def prepare_inputs(
+        self, gb_calc: GBCalc, structures: list[dict[str, Any]], n_jobs: int | None
+    ) -> list[dict[str, Any] | None]:
         """
         Returns the ``GBCalc`` input of each entry, or None where the bulk relaxation failed.
 
         Args:
             gb_calc: ``GBCalc`` whose calculator and relaxation settings are used for the bulk.
+            structures: Inputs of the entries to be calculated.
             n_jobs: ``joblib`` parallelism for the bulk relaxations.
 
         Returns:
@@ -874,7 +840,7 @@ class GBBenchmark(Benchmark):
             | (gb_calc.relax_calc_kwargs or {}),
         )
         bulks: list[Structure] = []
-        for structure in self.structures:
+        for structure in structures:
             if structure["bulk"] not in bulks:
                 bulks.append(structure["bulk"])
         relaxed: list[tuple[float, float, float] | None] = []
@@ -890,7 +856,7 @@ class GBBenchmark(Benchmark):
                 s_c = final.c / initial.c
             relaxed.append((bulk_opt["energy"] / len(bulk), s_a, s_c))
         inputs: list[dict[str, Any] | None] = []
-        for structure in self.structures:
+        for structure in structures:
             reference = relaxed[bulks.index(structure["bulk"])]
             if reference is None:
                 inputs.append(None)
@@ -982,10 +948,11 @@ class BarrierBenchmark(Benchmark):
 
         Returns:
             DataFrame of ground-truth rows plus model predictions. ``converged_{model_name}`` is True if the
-            largest force component on the band and on the two endpoints is below ``fmax``.
+            largest force component on the band and on the two endpoints is below ``fmax``; otherwise the barrier is
+            NaN.
         """
         neb_calc = self.get_prop_calc(calculator, **self.kwargs)
-        inputs, endpoint_forces = self._prepare_inputs(neb_calc, kwargs.get("n_jobs", -1))
+        inputs, endpoint_forces = self._relax_endpoints(neb_calc, kwargs.get("n_jobs", -1))
         stored, self.structures = self.structures, inputs
         try:
             results_df = super().run(neb_calc.calculator, model_name, **kwargs)
@@ -993,9 +960,12 @@ class BarrierBenchmark(Benchmark):
             self.structures = stored
         max_force = np.maximum(results_df.pop(f"max_force_{model_name}"), endpoint_forces)
         results_df[f"converged_{model_name}"] = max_force < neb_calc.fmax
+        results_df.loc[~results_df[f"converged_{model_name}"], f"E_m_{model_name}"] = np.nan
         return results_df
 
-    def _prepare_inputs(self, neb_calc: NEBCalc, n_jobs: int | None) -> tuple[list[dict[str, Any] | None], list[float]]:
+    def _relax_endpoints(
+        self, neb_calc: NEBCalc, n_jobs: int | None
+    ) -> tuple[list[dict[str, Any] | None], list[float]]:
         """
         Returns the ``NEBCalc`` input of each entry and the largest force component on its two relaxed endpoints.
 

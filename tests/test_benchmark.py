@@ -434,5 +434,4 @@ def test_barrier_benchmark_endpoints(tmp_path: Path, Cu: Structure) -> None:
     results = benchmark.run(EMT(), "emt", n_jobs=1, include_full_results=True)
     assert results["converged"][0]
     assert list(results["converged_emt"]) == [False, False]
-    assert np.isfinite(results["E_m_emt"][0])
-    assert np.isnan(results["E_m_emt"][1])
+    assert np.isnan(results["E_m_emt"]).all()
