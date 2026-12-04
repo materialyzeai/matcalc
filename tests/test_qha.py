@@ -608,3 +608,37 @@ def test_qha_calc_batch_size(
     assert qha._phonon_calc().batch_size == 4  # noqa: SLF001
     with pytest.raises(ValueError, match="batch_size must be at least 1"):
         QHACalc(matpes_calculator, batch_size=0)
+
+
+def test_qha_calc_structure_settings(Si: Structure, matpes_calculator: PESCalculator) -> None:
+    """Scale factors, supercell and q-point mesh set to None in QHACalc are read from the input dict."""
+    supercell_matrix = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+    inputs = {
+        "structure": Si,
+        "scale_factors": [1.02, 0.98, 1.00, 0.99, 1.01],
+        "supercell_matrix": supercell_matrix,
+        "mesh": (4, 4, 4),
+    }
+    qha_calc = QHACalc(matpes_calculator, t_step=50, t_max=300, scale_factors=None, fmax=0.1, relax_structure=False)
+    result = qha_calc.calc(inputs)
+    assert list(result["scale_factors"]) == [0.98, 0.99, 1.00, 1.01, 1.02]
+    for ha_result in result["ha"]:
+        assert ha_result["phonon"].supercell_matrix.tolist() == [list(row) for row in supercell_matrix]
+        assert ha_result["phonon"].mesh.mesh_numbers.tolist() == [4, 4, 4]
+    with pytest.raises(ValueError, match="scale_factors must be given"):
+        qha_calc.calc(Si)
+
+    # Values given at initialization are used over those of the input dict.
+    qha_calc = QHACalc(
+        matpes_calculator,
+        t_step=50,
+        t_max=300,
+        scale_factors=[1.01, 0.97, 0.99, 1.00, 0.98],
+        fmax=0.1,
+        relax_structure=False,
+        phonon_calc_kwargs={"supercell_matrix": ((2, 0, 0), (0, 2, 0), (0, 0, 2)), "mesh": (6, 6, 6)},
+    )
+    result = qha_calc.calc(inputs)
+    assert list(result["scale_factors"]) == [0.97, 0.98, 0.99, 1.00, 1.01]
+    assert result["ha"][0]["phonon"].supercell_matrix.tolist() == [[2, 0, 0], [0, 2, 0], [0, 0, 2]]
+    assert result["ha"][0]["phonon"].mesh.mesh_numbers.tolist() == [6, 6, 6]
