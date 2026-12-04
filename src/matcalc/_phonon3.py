@@ -61,9 +61,9 @@ class Phonon3Calc(PropCalc):
         self,
         calculator: Calculator | str,
         *,
-        fc2_supercell: ArrayLike = ((2, 0, 0), (0, 2, 0), (0, 0, 2)),
-        fc3_supercell: ArrayLike = ((2, 0, 0), (0, 2, 0), (0, 0, 2)),
-        mesh_numbers: ArrayLike = (20, 20, 20),
+        fc2_supercell: ArrayLike | None = ((2, 0, 0), (0, 2, 0), (0, 0, 2)),
+        fc3_supercell: ArrayLike | None = ((2, 0, 0), (0, 2, 0), (0, 0, 2)),
+        mesh_numbers: ArrayLike | None = (20, 20, 20),
         disp_kwargs: dict[str, Any] | None = None,
         thermal_conductivity_kwargs: dict | None = None,
         relax_structure: bool = True,
@@ -144,7 +144,9 @@ class Phonon3Calc(PropCalc):
         temperatures, along with intermediate Phono3py configurations.
 
         Args:
-            structure: Pymatgen structure, ASE atoms, or dict with structure keys.
+            structure: Pymatgen structure, ASE atoms, or dict with structure keys. A dict may also hold
+                ``fc2_supercell``, ``fc3_supercell`` and ``mesh_numbers`` for this structure, which are used when
+                the calculator was initialized with None for them.
 
         Returns:
             Dict with ``phonon3`` (``Phono3py``), ``temperatures`` (K), and
@@ -162,16 +164,19 @@ class Phonon3Calc(PropCalc):
 
         if Phono3py is None:
             raise ImportError("phono3py is required for Phonon3Calc. Install with: pip install matcalc[phonon3]")
+        fc2_supercell = self.fc2_supercell if self.fc2_supercell is not None else result.get("fc2_supercell")
+        fc3_supercell = self.fc3_supercell if self.fc3_supercell is not None else result.get("fc3_supercell")
+        mesh_numbers = self.mesh_numbers if self.mesh_numbers is not None else result.get("mesh_numbers")
         cell = get_phonopy_structure(to_pmg_structure(structure_in))
         phonon3 = Phono3py(
             unitcell=cell,
-            supercell_matrix=self.fc3_supercell,
-            phonon_supercell_matrix=self.fc2_supercell,
+            supercell_matrix=fc3_supercell,
+            phonon_supercell_matrix=fc2_supercell,
             primitive_matrix="auto",
         )  # type: ignore[arg-type]
 
-        if self.mesh_numbers is not None:
-            phonon3.mesh_numbers = self.mesh_numbers
+        if mesh_numbers is not None:
+            phonon3.mesh_numbers = mesh_numbers
 
         phonon3.generate_displacements(**self.disp_kwargs)
 
@@ -197,7 +202,7 @@ class Phonon3Calc(PropCalc):
         if kappa.size == 0 or np.any(np.isnan(kappa)):
             warnings.warn(
                 f"Phono3py thermal conductivity returned NaN or empty values for "
-                f"{self.mesh_numbers=}, {self.fc3_supercell=}, T-range "
+                f"{mesh_numbers=}, {fc3_supercell=}, T-range "
                 f"[{self.t_min}, {self.t_max}]. Check the mesh density and supercell "
                 f"size; very coarse meshes or very small supercells often produce NaN.",
                 RuntimeWarning,
