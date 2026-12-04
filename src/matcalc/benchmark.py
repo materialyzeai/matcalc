@@ -38,6 +38,7 @@ from ._gb import GBCalc
 from ._interface import InterfaceCalc
 from ._neb import NEBCalc, _natural_key
 from ._phonon import PhononCalc
+from ._qha import QHACalc
 from ._relaxation import RelaxCalc
 from ._stability import EnergeticsCalc
 from .backend import run_pes_calc
@@ -1095,6 +1096,111 @@ class DiffusionBenchmark(Benchmark):
         if result is None or result["diffusivity"] <= 1e-15 / 60:
             return {f"ionic_conductivity_{model_name}": float("nan")}
         return {f"ionic_conductivity_{model_name}": result["conductivity"]}
+
+
+class QHABenchmark(Benchmark):
+    """QHA benchmark: compares the thermal expansion coefficient and the bulk modulus at 300 K to reference data."""
+
+    calc_input_keys = ("scale_factors", "supercell_matrix", "mesh")
+
+    def __init__(
+        self,
+        index_name: str = "material_id",
+        benchmark_name: str | Path = "matcalc-pbe-qha-2025.9.json.gz",
+        **kwargs,  # noqa:ANN003
+    ) -> None:
+        """
+        Initializes the QHABenchmark instance with the thermal expansion coefficient and the bulk modulus as properties
+        and the formula as an additional field.
+
+        Args:
+            index_name: Primary key field name.
+            benchmark_name: Remote filename or local benchmark path.
+            **kwargs: Forwarded to ``Benchmark``.
+        """
+        kwargs.setdefault("properties", ("thermal_expansion_coefficient", "bulk_modulus"))
+        kwargs.setdefault(
+            "property_rename_map",
+            {"thermal_expansion_coefficient": "alpha_V", "bulk_modulus": "K_T", "gruneisen_parameter": "gamma"},
+        )
+        kwargs.setdefault("other_fields", ("formula",))
+        super().__init__(
+            benchmark_name,
+            index_name=index_name,
+            **kwargs,
+        )
+
+    def get_prop_calc(self, calculator: str | Calculator, **kwargs: Any) -> QHACalc:
+        """
+        Returns the QHA calculator used for the benchmark.
+
+        Args:
+            calculator: ASE calculator or model name.
+            **kwargs: Merged into ``QHACalc`` (defaults ``scale_factors=None``, ``allow_shape_change=False``,
+                ``relax_structure=False``, ``store_ha_phonon=False``, ``relax_calc_kwargs={"fix_symmetry": True,
+                "symprec": 1e-5}``, ``phonon_calc_kwargs={"atom_disp": 0.01, "supercell_matrix": None,
+                "mesh": None}``). ``relax_calc_kwargs`` and ``phonon_calc_kwargs`` are merged into their defaults.
+
+        Returns:
+            Configured ``QHACalc``.
+        """
+        defaults: dict[str, Any] = {
+            "scale_factors": None,
+            "allow_shape_change": False,
+            "relax_structure": False,
+            "store_ha_phonon": False,
+            "relax_calc_kwargs": {"fix_symmetry": True, "symprec": 1e-5},
+            "phonon_calc_kwargs": {"atom_disp": 0.01, "supercell_matrix": None, "mesh": None},
+        }
+        for key in ("relax_calc_kwargs", "phonon_calc_kwargs"):
+            kwargs[key] = defaults[key] | kwargs.get(key, {})
+        return QHACalc(calculator, **(defaults | kwargs))
+
+    def process_result(self, result: dict | None, model_name: str) -> dict:
+        """
+        Returns each benchmark property at 300 K, the thermal expansion coefficient in 1e-6/K, or NaN for each if the
+        result is None.
+
+        Args:
+            result: ``QHACalc`` output or None.
+            model_name: Column suffix for predictions.
+
+        Returns:
+            ``{property}_{model_name}`` for each benchmark property.
+        """
+        if result is not None:
+            values = {
+                "thermal_expansion_coefficient": result["thermal_expansion_coefficients"] * 1e6,
+                "bulk_modulus": result["bulk_modulus_P"],
+                "gruneisen_parameter": result["gruneisen_parameters"],
+            }
+            result = {p: float(np.interp(300, result["temperatures"], v)) for p, v in values.items()}
+        return super().process_result(result, model_name)
+
+    def prepare_inputs(
+        self, qha_calc: QHACalc, structures: list[dict[str, Any]], n_jobs: int | None
+    ) -> list[dict[str, Any] | None]:
+        """
+        Returns the ``QHACalc`` input of each entry with the relaxed structure, or None where the relaxation failed.
+
+        Args:
+            qha_calc: ``QHACalc`` whose calculator and relaxation settings are used.
+            structures: Inputs of the entries to be calculated.
+            n_jobs: ``joblib`` parallelism for the relaxations.
+
+        Returns:
+            ``QHACalc`` inputs in benchmark order, None where the relaxation failed.
+        """
+        relaxer = RelaxCalc(
+            qha_calc.calculator,
+            **{"fmax": qha_calc.fmax, "optimizer": qha_calc.optimizer, "max_steps": qha_calc.max_steps}
+            | (qha_calc.relax_calc_kwargs or {}),
+        )
+        relaxed = relaxer.calc_many([s["structure"] for s in structures], n_jobs=n_jobs, allow_errors=True)
+        return [
+            None if result is None else structure | {"structure": result["final_structure"]}
+            for structure, result in zip(structures, relaxed, strict=True)
+        ]
 
 
 class SofteningBenchmark:

@@ -85,7 +85,7 @@ class QHACalc(PropCalc):
         relax_structure: bool = True,
         relax_calc_kwargs: dict | None = None,
         phonon_calc_kwargs: dict | None = None,
-        scale_factors: Sequence[float] = (0.95, 0.96, 0.97, 0.98, 0.99, 1.0, 1.01, 1.02, 1.03, 1.04, 1.05),
+        scale_factors: Sequence[float] | None = (0.95, 0.96, 0.97, 0.98, 0.99, 1.0, 1.01, 1.02, 1.03, 1.04, 1.05),
         imaginary_freq_tol: float = -0.01,
         on_imaginary_modes: Literal["error", "warn"] = "warn",
         fix_imaginary_attempts: int = 0,
@@ -159,8 +159,7 @@ class QHACalc(PropCalc):
         self.relax_structure = relax_structure
         self.relax_calc_kwargs = relax_calc_kwargs
         self.phonon_calc_kwargs = phonon_calc_kwargs
-        # EOS fitting downstream assumes monotonic volume ordering.
-        self.scale_factors = tuple(sorted(scale_factors))
+        self.scale_factors = scale_factors
         self.imaginary_freq_tol = imaginary_freq_tol
         self.on_imaginary_modes = on_imaginary_modes
         self.fix_imaginary_attempts = fix_imaginary_attempts
@@ -228,7 +227,9 @@ class QHACalc(PropCalc):
         """Quasi-harmonic thermodynamics via phonopy over a volume scan.
 
         Args:
-            structure: Pymatgen structure, ASE atoms, or dict with structure keys.
+            structure: Pymatgen structure, ASE atoms, or dict with structure keys. A dict may also hold
+                ``scale_factors``, ``supercell_matrix`` and ``mesh`` for this structure, which are used when
+                they are None at initialization (``supercell_matrix`` and ``mesh`` in ``phonon_calc_kwargs``).
 
         Returns:
             Dict with per-volume data (``scale_factors``, ``volumes`` in A^3,
@@ -244,6 +245,12 @@ class QHACalc(PropCalc):
             to its unit string. Merged with any relaxation fields from earlier steps.
         """
         result = super().calc(structure)
+        scale_factors = self.scale_factors if self.scale_factors is not None else result.get("scale_factors")
+        if scale_factors is None:
+            raise ValueError("scale_factors must be given at initialization or in the input dict.")
+        # EOS fitting downstream assumes monotonic volume ordering.
+        scale_factors = tuple(sorted(scale_factors))
+        phonon_settings: dict[str, Any] = {k: result[k] for k in ("supercell_matrix", "mesh") if k in result}
         if self.relax_structure:
             logger.info("Relaxing input structure before QHA")
         result, raw_structure = self._check_and_prelax(
@@ -257,10 +264,10 @@ class QHACalc(PropCalc):
 
         logger.info(
             "Starting QHA calculation over %d scale factors: %s",
-            len(self.scale_factors),
-            list(self.scale_factors),
+            len(scale_factors),
+            list(scale_factors),
         )
-        properties = self._collect_properties(structure_in)
+        properties = self._collect_properties(structure_in, scale_factors, phonon_settings)
         # E(V) does not depend on pressure, so it is written once rather than per pressure.
         if self.write_energy_volume is not None:
             _write_energy_volume(self.write_energy_volume, properties["volumes"], properties["electronic_energies"])
@@ -305,7 +312,7 @@ class QHACalc(PropCalc):
             "pressures": self.pressures,
             "temperatures": temperatures,
             "qha_results": qha_results,
-            "scale_factors": self.scale_factors,
+            "scale_factors": scale_factors,
             "volumes": properties["volumes"],
             "scaled_structures": properties["scaled_structures"],
             "electronic_energies": properties["electronic_energies"],
@@ -332,11 +339,15 @@ class QHACalc(PropCalc):
 
         return result | output_dict
 
-    def _collect_properties(self, structure: Structure) -> dict[str, Any]:
+    def _collect_properties(
+        self, structure: Structure, scale_factors: Sequence[float], phonon_settings: dict[str, Any]
+    ) -> dict[str, Any]:
         """Helper to collect properties like volumes, electronic energies, and thermal properties.
 
         Args:
             structure: Primitive cell structure at the reference volume.
+            scale_factors: Linear scale factors of the volumes, in increasing order.
+            phonon_settings: ``supercell_matrix`` and ``mesh`` from the input dict, passed to ``PhononCalc.prepare``.
 
         Returns:
             Dict of lists keyed by ``volumes``, ``electronic_energies``, ``free_energies``,
@@ -354,7 +365,7 @@ class QHACalc(PropCalc):
         temperatures = np.array([])
         relaxer = RelaxCalc(self.calculator, **self._fixed_cell_relax_calc_kwargs)
         jobs = []
-        for scale_factor in self.scale_factors:
+        for scale_factor in scale_factors:
             # Apply linear strain
             scaled_structure = self._scale_structure(structure, scale_factor)
 
@@ -371,7 +382,7 @@ class QHACalc(PropCalc):
                 write_phonon = str(self.write_ha_phonon).format(scale_factor=scale_factor)
 
             phonon_calc = self._phonon_calc(write_phonon=write_phonon)
-            setup = phonon_calc.prepare(relaxed_result["final_structure"])
+            setup = phonon_calc.prepare({"final_structure": relaxed_result["final_structure"], **phonon_settings})
             jobs.append((scale_factor, scaled_structure, relaxed_result, phonon_calc, setup))
 
         # The displaced supercells of all volumes are independent, so they are evaluated together, which lets
