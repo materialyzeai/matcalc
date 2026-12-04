@@ -898,8 +898,9 @@ class BarrierBenchmark(Benchmark):
 
     The ``structure`` of each entry is a dict with the keys ``image00``, ``image01``, ... holding the images of one
     path in order, endpoints included. Following the protocol of the nebDFT2k benchmark, the two endpoints are
-    relaxed and the band is optimized by ``NEBCalc``, and the barrier is the highest minus the lowest image energy.
-    The reference values and the predictions are in eV.
+    relaxed and the band is optimized by ``NEBCalc``, and the barrier is the highest minus the lowest image energy. The
+    barrier is NaN if the largest force component on the band or on the two endpoints is not below ``fmax``. The
+    reference values and the predictions are in eV.
     """
 
     def __init__(
@@ -967,9 +968,7 @@ class BarrierBenchmark(Benchmark):
             **kwargs: Forwarded to ``Benchmark.run``.
 
         Returns:
-            DataFrame of ground-truth rows plus model predictions. ``converged_{model_name}`` is True if the
-            largest force component on the band and on the two endpoints is below ``fmax``; otherwise the barrier is
-            NaN.
+            DataFrame of ground-truth rows plus model predictions.
         """
         neb_calc = self.get_prop_calc(calculator, **self.kwargs)
         inputs, endpoint_forces = self._relax_endpoints(neb_calc, kwargs.get("n_jobs", -1))
@@ -979,8 +978,7 @@ class BarrierBenchmark(Benchmark):
         finally:
             self.structures = stored
         max_force = np.maximum(results_df.pop(f"max_force_{model_name}"), endpoint_forces)
-        results_df[f"converged_{model_name}"] = max_force < neb_calc.fmax
-        results_df.loc[~results_df[f"converged_{model_name}"], f"E_m_{model_name}"] = np.nan
+        results_df.loc[~(max_force < neb_calc.fmax), f"E_m_{model_name}"] = np.nan
         return results_df
 
     def _relax_endpoints(
@@ -1021,7 +1019,14 @@ class BarrierBenchmark(Benchmark):
 
 
 class DiffusionBenchmark(Benchmark):
-    """Diffusion benchmark: compares ionic conductivities from molecular dynamics to reference data."""
+    """
+    Diffusion benchmark: compares ionic conductivities from molecular dynamics to reference data.
+
+    As in the MVL-batt reference simulations, each structure is simulated in the NVT ensemble at its reference
+    temperature. The diffusivity of the mobile ion is obtained from its mean-squared displacement with
+    pymatgen-analysis-diffusion, and the conductivity is NaN if the slope of the mean-squared displacement is not
+    positive.
+    """
 
     calc_input_keys = ("specie", "temperature")
 
@@ -1077,8 +1082,7 @@ class DiffusionBenchmark(Benchmark):
 
     def process_result(self, result: dict | None, model_name: str) -> dict:
         """
-        Extracts the ionic conductivity, or NaN if the result is None or the slope of the mean-squared displacement is
-        not positive.
+        Extracts the ionic conductivity. If the result is None, it is NaN.
 
         Args:
             result: ``DiffusionCalc`` output or None.
