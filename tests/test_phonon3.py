@@ -97,3 +97,40 @@ def test_phonon3_calc_atoms(
 def test_phonon3_calc_invalid_batch_size(matpes_calculator: PESCalculator) -> None:
     with pytest.raises(ValueError, match="batch_size must be at least 1"):
         Phonon3Calc(calculator=matpes_calculator, batch_size=0)
+
+
+def test_phonon3_calc_structure_settings(Si: Structure, matpes_calculator: PESCalculator) -> None:
+    """Supercells and q-point mesh given with the structure are used when the calculator has none."""
+    settings = {
+        "fc2_supercell": ((2, 0, 0), (0, 2, 0), (0, 0, 2)),
+        "fc3_supercell": ((1, 0, 0), (0, 1, 0), (0, 0, 2)),
+        "mesh_numbers": (5, 5, 5),
+    }
+    phonon3_calc = Phonon3Calc(
+        calculator=matpes_calculator,
+        fc2_supercell=None,
+        fc3_supercell=None,
+        mesh_numbers=None,
+        relax_structure=False,
+        t_min=300,
+        t_max=300,
+    )
+    phonon3 = phonon3_calc.calc({"structure": Si} | settings)["phonon3"]
+    assert phonon3.phonon_supercell_matrix.tolist() == [[2, 0, 0], [0, 2, 0], [0, 0, 2]]
+    assert phonon3.supercell_matrix.tolist() == [[1, 0, 0], [0, 1, 0], [0, 0, 2]]
+    assert phonon3.mesh_numbers.tolist() == [5, 5, 5]
+
+    # Values given at initialization are used over those given with the structure.
+    phonon3_calc = Phonon3Calc(
+        calculator=matpes_calculator,
+        fc2_supercell=((2, 0, 0), (0, 2, 0), (0, 0, 1)),
+        fc3_supercell=((1, 0, 0), (0, 1, 0), (0, 0, 1)),
+        mesh_numbers=(6, 6, 6),
+        relax_structure=False,
+        t_min=300,
+        t_max=300,
+    )
+    phonon3 = phonon3_calc.calc({"structure": Si} | settings)["phonon3"]
+    assert phonon3.phonon_supercell_matrix.tolist() == [[2, 0, 0], [0, 2, 0], [0, 0, 1]]
+    assert phonon3.supercell_matrix.tolist() == [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+    assert phonon3.mesh_numbers.tolist() == [6, 6, 6]

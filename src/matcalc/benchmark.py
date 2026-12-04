@@ -38,6 +38,7 @@ from ._gb import GBCalc
 from ._interface import InterfaceCalc
 from ._neb import NEBCalc, _natural_key
 from ._phonon import PhononCalc
+from ._phonon3 import Phonon3Calc
 from ._qha import QHACalc
 from ._relaxation import RelaxCalc
 from ._stability import EnergeticsCalc
@@ -1201,6 +1202,63 @@ class QHABenchmark(Benchmark):
             None if result is None else structure | {"structure": result["final_structure"]}
             for structure, result in zip(structures, relaxed, strict=True)
         ]
+
+
+class KappaBenchmark(Benchmark):
+    """Thermal conductivity benchmark: compares lattice thermal conductivities at 300 K to reference data."""
+
+    calc_input_keys = ("fc2_supercell", "fc3_supercell", "mesh_numbers")
+
+    def __init__(
+        self,
+        index_name: str = "mp_id",
+        benchmark_name: str | Path = "phonondb-pbe-kappa-2025.8.json.gz",
+        **kwargs,  # noqa:ANN003
+    ) -> None:
+        """
+        Initializes the KappaBenchmark instance with the thermal conductivity as the property and the formula as an
+        additional field.
+
+        Args:
+            index_name: Primary key field name.
+            benchmark_name: Remote filename or local benchmark path.
+            **kwargs: Forwarded to ``Benchmark``.
+        """
+        kwargs.setdefault("properties", ("thermal_conductivity",))
+        kwargs.setdefault("property_rename_map", {"thermal_conductivity": "kappa"})
+        kwargs.setdefault("other_fields", ("formula",))
+        super().__init__(
+            benchmark_name,
+            index_name=index_name,
+            **kwargs,
+        )
+
+    def get_prop_calc(self, calculator: str | Calculator, **kwargs: Any) -> Phonon3Calc:
+        """
+        Returns the thermal conductivity calculator used for the benchmark.
+
+        Args:
+            calculator: ASE calculator or model name.
+            **kwargs: Merged into ``Phonon3Calc`` (defaults ``fmax=0.05``, ``relax_calc_kwargs={"max_steps": 5000}``,
+                ``t_min=300``, ``t_max=300``, ``disp_kwargs={"distance": 0.03}``,
+                ``thermal_conductivity_kwargs={"is_isotope": True, "transport_type": "SMM19"}``, and None for
+                ``fc2_supercell``, ``fc3_supercell`` and ``mesh_numbers``).
+
+        Returns:
+            Configured ``Phonon3Calc``.
+        """
+        defaults: dict[str, Any] = {
+            "fc2_supercell": None,
+            "fc3_supercell": None,
+            "mesh_numbers": None,
+            "fmax": 0.05,
+            "relax_calc_kwargs": {"max_steps": 5000},
+            "t_min": 300,
+            "t_max": 300,
+            "disp_kwargs": {"distance": 0.03},
+            "thermal_conductivity_kwargs": {"is_isotope": True, "transport_type": "SMM19"},
+        }
+        return Phonon3Calc(calculator, **(defaults | kwargs))
 
 
 class SofteningBenchmark:

@@ -24,6 +24,7 @@ from matcalc.benchmark import (
     EquilibriumBenchmark,
     GBBenchmark,
     InterfaceBenchmark,
+    KappaBenchmark,
     PhononBenchmark,
     QHABenchmark,
     SofteningBenchmark,
@@ -202,6 +203,23 @@ def test_qha_benchmark_expt() -> None:
     assert qha_calc.eos == "birch_murnaghan"
     assert qha_calc.relax_calc_kwargs == {"fix_symmetry": False, "symprec": 1e-5}
     assert qha_calc.scale_factors is None
+
+
+def test_kappa_benchmark(matpes_calculator: PESCalculator) -> None:
+    pytest.importorskip("phono3py")
+    # seed=139 samples PbTe, one of the cheapest entries (2 atoms in the primitive cell).
+    benchmark = KappaBenchmark(seed=139, n_samples=1)
+    structure = benchmark.structures[0]
+    assert np.diag(structure["fc2_supercell"]).tolist() == [4, 4, 4]
+    assert np.diag(structure["fc3_supercell"]).tolist() == [2, 2, 2]
+    assert list(structure["mesh_numbers"]) == [19, 19, 19]
+    phonon3_calc = benchmark.get_prop_calc(matpes_calculator)
+    assert phonon3_calc.fc2_supercell is None
+    assert phonon3_calc.fc3_supercell is None
+    assert phonon3_calc.mesh_numbers is None
+    results = benchmark.run(matpes_calculator, "toy", n_jobs=1)
+    assert len(results) == 1
+    assert np.abs(results["kappa_toy"] - results["kappa_DFT"]).mean() == pytest.approx(0.9128, abs=1e-2)
 
 
 def test_softening_benchmark(matpes_calculator: PESCalculator) -> None:
