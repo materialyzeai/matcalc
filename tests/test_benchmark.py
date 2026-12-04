@@ -25,6 +25,7 @@ from matcalc.benchmark import (
     GBBenchmark,
     InterfaceBenchmark,
     PhononBenchmark,
+    QHABenchmark,
     SofteningBenchmark,
     get_available_benchmarks,
     get_benchmark_data,
@@ -168,6 +169,39 @@ def test_diffusion_benchmark(matpes_calculator: PESCalculator) -> None:
     assert len(results) == 1
     error = np.abs(np.log10(results["sigma_toy"]) - np.log10(results["sigma_DFT"])).mean()
     assert error == pytest.approx(0.688, abs=1e-2)
+
+
+def test_qha_benchmark(matpes_calculator: PESCalculator) -> None:
+    benchmark = QHABenchmark(seed=105, n_samples=2)
+    assert [np.diag(s["supercell_matrix"]).tolist() for s in benchmark.structures] == [[4, 4, 3], [3, 3, 3]]
+    assert [len(s["scale_factors"]) for s in benchmark.structures] == [16, 10]
+    qha_calc = benchmark.get_prop_calc(matpes_calculator, phonon_calc_kwargs={"batch_size": 4})
+    assert qha_calc.scale_factors is None
+    assert qha_calc.phonon_calc_kwargs == {"atom_disp": 0.01, "supercell_matrix": None, "mesh": None, "batch_size": 4}
+    results = benchmark.run(matpes_calculator, "toy", n_jobs=1)
+    assert len(results) == 2
+    assert np.abs(results["alpha_V_toy"] - results["alpha_V_DFT"]).mean() == pytest.approx(6.554, abs=1e-1)
+    assert np.abs(results["K_T_toy"] - results["K_T_DFT"]).mean() == pytest.approx(6.914, abs=1e-1)
+
+
+def test_qha_benchmark_expt() -> None:
+    benchmark = QHABenchmark(
+        index_name="mp_id",
+        benchmark_name="matcalc-expt-qha-2026.5.json.gz",
+        other_fields=(),
+        properties=("thermal_expansion_coefficient", "bulk_modulus", "gruneisen_parameter"),
+        suffix_ground_truth="expt",
+        eos="birch_murnaghan",
+        relax_calc_kwargs={"fix_symmetry": False},
+        seed=0,
+        n_samples=3,
+    )
+    assert all({"scale_factors", "supercell_matrix"} <= s.keys() and "mesh" not in s for s in benchmark.structures)
+    assert all("gruneisen_parameter_expt" in row for row in benchmark.ground_truth)
+    qha_calc = benchmark.get_prop_calc(_PLACEHOLDER_CALC, **benchmark.kwargs)
+    assert qha_calc.eos == "birch_murnaghan"
+    assert qha_calc.relax_calc_kwargs == {"fix_symmetry": False, "symprec": 1e-5}
+    assert qha_calc.scale_factors is None
 
 
 def test_softening_benchmark(matpes_calculator: PESCalculator) -> None:
@@ -466,3 +500,25 @@ def test_diffusion_benchmark_settings(tmp_path: Path, Li2O: Structure, matpes_ca
     assert benchmark.process_result(result, "toy") == {"ionic_conductivity_toy": 3.0}
     assert np.isnan(benchmark.process_result(result | {"diffusivity": 1e-15 / 60}, "toy")["ionic_conductivity_toy"])
     assert np.isnan(benchmark.process_result(None, "toy")["ionic_conductivity_toy"])
+
+
+@pytest.mark.ase_only(reason="uses ASE's EMT calculator, which has no LAMMPS representation")
+def test_qha_benchmark_entry_settings(tmp_path: Path, Cu: Structure) -> None:
+    # Strained fcc Cu. EMT has no parameters for Li, so the relaxation of the Li entry fails.
+    cu = Cu.copy().scale_lattice(Cu.volume * 0.94)
+    li = Structure(Lattice.cubic(3.44), ["Li", "Li"], [[0, 0, 0], [0.5, 0.5, 0.5]])
+    settings = {"scale_factors": [1.02, 0.98, 0.99, 1.0, 1.01], "supercell_matrix": np.eye(3, dtype=int).tolist()}
+    entries = [
+        {"material_id": 0, "structure": cu, "mesh": [4, 4, 4], "bulk_modulus": 140.0} | settings,
+        {"material_id": 1, "structure": li, "bulk_modulus": 13.0} | settings,
+    ]
+    path = tmp_path / "qha-bench.json.gz"
+    dumpfn(entries, path)
+
+    benchmark = QHABenchmark(benchmark_name=path, properties=("bulk_modulus",), other_fields=(), fmax=0.01)
+    results = benchmark.run(EMT(), "emt", n_jobs=1, include_full_results=True)
+    relaxed = RelaxCalc(EMT(), fmax=0.01).calc(cu)["final_structure"]
+    assert results["scaled_structures"][0][2].volume == pytest.approx(relaxed.volume, rel=1e-3)
+    assert results["K_T_emt"][0] > 0
+    assert np.isnan(results["K_T_emt"][1])
+    assert benchmark.structures[0]["structure"] == cu
