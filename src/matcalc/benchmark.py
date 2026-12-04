@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from ._base import PropCalc
 
 from ._base import _worker_thread_cap
+from ._diffusion import DiffusionCalc
 from ._elasticity import ElasticityCalc
 from ._gb import GBCalc
 from ._interface import InterfaceCalc
@@ -897,8 +898,9 @@ class BarrierBenchmark(Benchmark):
 
     The ``structure`` of each entry is a dict with the keys ``image00``, ``image01``, ... holding the images of one
     path in order, endpoints included. Following the protocol of the nebDFT2k benchmark, the two endpoints are
-    relaxed and the band is optimized by ``NEBCalc``, and the barrier is the highest minus the lowest image energy.
-    The reference values and the predictions are in eV.
+    relaxed and the band is optimized by ``NEBCalc``, and the barrier is the highest minus the lowest image energy. The
+    barrier is NaN if the largest force component on the band or on the two endpoints is not below ``fmax``. The
+    reference values and the predictions are in eV.
     """
 
     def __init__(
@@ -966,9 +968,7 @@ class BarrierBenchmark(Benchmark):
             **kwargs: Forwarded to ``Benchmark.run``.
 
         Returns:
-            DataFrame of ground-truth rows plus model predictions. ``converged_{model_name}`` is True if the
-            largest force component on the band and on the two endpoints is below ``fmax``; otherwise the barrier is
-            NaN.
+            DataFrame of ground-truth rows plus model predictions.
         """
         neb_calc = self.get_prop_calc(calculator, **self.kwargs)
         inputs, endpoint_forces = self._relax_endpoints(neb_calc, kwargs.get("n_jobs", -1))
@@ -978,8 +978,7 @@ class BarrierBenchmark(Benchmark):
         finally:
             self.structures = stored
         max_force = np.maximum(results_df.pop(f"max_force_{model_name}"), endpoint_forces)
-        results_df[f"converged_{model_name}"] = max_force < neb_calc.fmax
-        results_df.loc[~results_df[f"converged_{model_name}"], f"E_m_{model_name}"] = np.nan
+        results_df.loc[~(max_force < neb_calc.fmax), f"E_m_{model_name}"] = np.nan
         return results_df
 
     def _relax_endpoints(
@@ -1017,6 +1016,85 @@ class BarrierBenchmark(Benchmark):
             inputs.append({f"image{i:02d}": image for i, image in enumerate(images)})
             endpoint_forces.append(float(max(np.abs(start["forces"]).max(), np.abs(end["forces"]).max())))
         return inputs, endpoint_forces
+
+
+class DiffusionBenchmark(Benchmark):
+    """
+    Diffusion benchmark: compares ionic conductivities from molecular dynamics to reference data.
+
+    As in the MVL-batt reference simulations, each structure is simulated in the NVT ensemble at its reference
+    temperature. The diffusivity of the mobile ion is obtained from its mean-squared displacement with
+    pymatgen-analysis-diffusion, and the conductivity is NaN if the slope of the mean-squared displacement is not
+    positive.
+    """
+
+    calc_input_keys = ("specie", "temperature")
+
+    def __init__(
+        self,
+        index_name: str = "simulation_id",
+        benchmark_name: str | Path = "mvl-batt-pbe-diffusion-2025.5.json.gz",
+        **kwargs,  # noqa:ANN003
+    ) -> None:
+        """
+        Initializes the DiffusionBenchmark instance with the ionic conductivity as the property and the formula as an
+        additional field.
+
+        Args:
+            index_name: Primary key field name.
+            benchmark_name: Remote filename or local benchmark path.
+            **kwargs: Forwarded to ``Benchmark``.
+        """
+        kwargs.setdefault("properties", ("ionic_conductivity",))
+        kwargs.setdefault("property_rename_map", {"ionic_conductivity": "sigma"})
+        kwargs.setdefault("other_fields", ("formula",))
+        super().__init__(
+            benchmark_name,
+            index_name=index_name,
+            **kwargs,
+        )
+
+    def get_prop_calc(self, calculator: str | Calculator, **kwargs: Any) -> DiffusionCalc:
+        """
+        Returns the diffusion calculator used for the benchmark.
+
+        Args:
+            calculator: ASE calculator or model name.
+            **kwargs: Merged into ``DiffusionCalc`` (defaults ``specie=None``, ``temperature=None``,
+                ``relax_structure=False``, ``timestep=1.0``, ``steps=110_000``, ``loginterval=10``,
+                ``equilibration_frames=1000``, ``seed=42``, ``set_zero_rotation=True``).
+
+        Returns:
+            Configured ``DiffusionCalc``.
+        """
+        defaults: dict[str, Any] = {
+            "specie": None,
+            "temperature": None,
+            "relax_structure": False,
+            "timestep": 1.0,
+            "steps": 110_000,
+            "loginterval": 10,
+            "equilibration_frames": 1000,
+            "seed": 42,
+            "set_zero_rotation": True,
+        }
+        return DiffusionCalc(calculator, **(defaults | kwargs))
+
+    def process_result(self, result: dict | None, model_name: str) -> dict:
+        """
+        Extracts the ionic conductivity. If the result is None, it is NaN.
+
+        Args:
+            result: ``DiffusionCalc`` output or None.
+            model_name: Column suffix for predictions.
+
+        Returns:
+            ``ionic_conductivity_{model_name}`` in mS/cm.
+        """
+        # DiffusionAnalyzer clamps a non-positive slope to 1e-15 A^2/fs, i.e. a diffusivity of 1e-15 / 60 cm^2/s.
+        if result is None or result["diffusivity"] <= 1e-15 / 60:
+            return {f"ionic_conductivity_{model_name}": float("nan")}
+        return {f"ionic_conductivity_{model_name}": result["conductivity"]}
 
 
 class SofteningBenchmark:

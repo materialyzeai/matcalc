@@ -153,9 +153,36 @@ def test_conductivity_charge_fallback(Li2O: Structure, matpes_calculator: PESCal
         calc.calc({"final_structure": structure, "trajectory": trajectory})
 
 
+def test_diffusion_structure_settings(LiFePO4: Structure, Li2O: Structure, matpes_calculator: PESCalculator) -> None:
+    """Mobile ion and temperature set to None are read from the input dict."""
+    kwargs = {"timestep": 1, "loginterval": 10, "analyzer_kwargs": {"smoothed": False}}
+    upstream = {"final_structure": LiFePO4, "trajectory": _hopping_trajectory(LiFePO4, "Li")}
+    diffusivity = 0.01 / (10 * 60)
+    calc = DiffusionCalc(matpes_calculator, specie=None, temperature=None, **kwargs)
+    result = calc.calc(upstream | {"specie": "Li", "temperature": 600})
+    assert result["diffusivity"] == pytest.approx(diffusivity)
+    assert result["conductivity"] == pytest.approx(_nernst_einstein(LiFePO4, "Li", 1, diffusivity))
+    with pytest.raises(ValueError, match="specie and temperature"):
+        calc.calc(upstream | {"specie": "Li"})
+
+    # Values given at initialization are used over those in the input dict.
+    calc = DiffusionCalc(matpes_calculator, specie="Li", temperature=600, **kwargs)
+    result = calc.calc(upstream | {"specie": "O", "temperature": 1000})
+    assert result["conductivity"] == pytest.approx(_nernst_einstein(LiFePO4, "Li", 1, diffusivity))
+
+    # The temperature from the input dict is also that of the MD run.
+    kwargs |= {"steps": 50, "seed": 42, "relax_structure": False}
+    result = DiffusionCalc(matpes_calculator, specie="Li", temperature=None, **kwargs).calc(
+        {"structure": Li2O, "temperature": 600}
+    )
+    expected = DiffusionCalc(matpes_calculator, specie="Li", temperature=600, **kwargs).calc(Li2O)
+    for actual, reference in zip(result["trajectory"], expected["trajectory"], strict=True):
+        np.testing.assert_allclose(actual.positions, reference.positions, atol=1e-5)
+
+
 def test_diffusion_defaults(matpes_calculator: PESCalculator) -> None:
     calc = DiffusionCalc(matpes_calculator, specie="Li", temperature=1000, timestep=1.0, loginterval=10)
-    md_calc = calc._build_md_calc()  # noqa: SLF001
+    md_calc = calc._build_md_calc(1000)  # noqa: SLF001
     assert md_calc.ensemble == "nvt_nose_hoover"
     assert md_calc.steps == 100_000
     assert md_calc.equilibration_frames == 0
@@ -187,11 +214,11 @@ def test_diffusion_relax_atoms_only(
         relax_atoms_only=relax_atoms_only,
         relax_calc_kwargs=relax_calc_kwargs,
     )
-    assert calc._build_md_calc().relax_calc_kwargs["relax_cell"] is relax_cell  # noqa: SLF001
+    assert calc._build_md_calc(1000).relax_calc_kwargs["relax_cell"] is relax_cell  # noqa: SLF001
 
     strained = Li2O.copy()
     strained.scale_lattice(Li2O.volume * 1.1)
-    md_calc = calc._build_md_calc()  # noqa: SLF001
+    md_calc = calc._build_md_calc(1000)  # noqa: SLF001
     md_calc.steps = 10
     result = md_calc.calc(strained)
     assert (abs(result["final_structure"].volume - strained.volume) > 1e-3) is relax_cell
@@ -255,7 +282,7 @@ def test_diffusion_md_protocol(matpes_calculator: PESCalculator, frames: int | N
         **kwargs,
     )
     with pytest.warns(UserWarning, match="fixed lattice"):
-        md_calc = calc._build_md_calc()  # noqa: SLF001
+        md_calc = calc._build_md_calc(600.5)  # noqa: SLF001
 
     assert md_calc.ensemble == "npt"
     assert md_calc.temperature == pytest.approx(600.5)
@@ -307,4 +334,4 @@ def test_diffusion_npt_warning(matpes_calculator: PESCalculator, ensemble: str) 
         ensemble=ensemble,  # type: ignore[arg-type]
     )
     with pytest.warns(UserWarning, match="fixed lattice"):
-        calc._build_md_calc()  # noqa: SLF001
+        calc._build_md_calc(1000)  # noqa: SLF001
