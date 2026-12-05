@@ -28,6 +28,7 @@ from matcalc.benchmark import (
     PhononBenchmark,
     QHABenchmark,
     SofteningBenchmark,
+    SurfaceBenchmark,
     get_available_benchmarks,
     get_benchmark_data,
 )
@@ -153,6 +154,13 @@ def test_gb_benchmark(matpes_calculator: PESCalculator) -> None:
     results = benchmark.run(matpes_calculator, "toy", n_jobs=1)
     assert len(results) == 2
     assert np.abs(results["gamma_GB_toy"] - results["gamma_GB_DFT"]).mean() == pytest.approx(0.0543, abs=1e-2)
+
+
+def test_surface_benchmark(matpes_calculator: PESCalculator) -> None:
+    benchmark = SurfaceBenchmark(seed=1073, n_samples=2)
+    results = benchmark.run(matpes_calculator, "toy", n_jobs=1)
+    assert len(results) == 2
+    assert np.abs(results["gamma_surf_toy"] - results["gamma_surf_DFT"]).mean() == pytest.approx(0.0534, abs=1e-2)
 
 
 def test_barrier_benchmark(matpes_calculator: PESCalculator) -> None:

@@ -42,6 +42,7 @@ from ._phonon3 import Phonon3Calc
 from ._qha import QHACalc
 from ._relaxation import RelaxCalc
 from ._stability import EnergeticsCalc
+from ._surface import SurfaceCalc
 from .backend import run_pes_calc
 from .config import BENCHMARK_DATA_DIR, BENCHMARK_HF_REPO_ID
 from .units import eVA2ToJm2
@@ -891,6 +892,100 @@ class GBBenchmark(Benchmark):
             grain_boundary = structure["grain_boundary"].copy()
             grain_boundary.lattice = Lattice(matrix @ (s_a * (np.eye(3) - projector) + s_c * projector))
             inputs.append({"grain_boundary": grain_boundary, "bulk_energy_per_atom": energy_per_atom})
+        return inputs
+
+
+class SurfaceBenchmark(Benchmark):
+    """Surface benchmark: compares surface energies to reference data."""
+
+    unit_conversion = eVA2ToJm2
+
+    def __init__(
+        self,
+        index_name: str = "surface_id",
+        benchmark_name: str | Path = "crystalium-pbe-surface-2025.8.json.gz",
+        **kwargs,  # noqa:ANN003
+    ) -> None:
+        """
+        Initializes the SurfaceBenchmark instance with the surface energy as the property and the formula as an
+        additional field.
+
+        Args:
+            index_name: Primary key field name.
+            benchmark_name: Remote filename or local benchmark path.
+            **kwargs: Forwarded to ``Benchmark``.
+        """
+        kwargs.setdefault("properties", ("surface_energy",))
+        kwargs.setdefault("property_rename_map", {"surface_energy": "gamma_surf"})
+        kwargs.setdefault("other_fields", ("formula",))
+        super().__init__(
+            benchmark_name,
+            index_name=index_name,
+            **kwargs,
+        )
+
+    def get_prop_calc(self, calculator: str | Calculator, **kwargs: Any) -> SurfaceCalc:
+        """
+        Returns the surface calculator used for the benchmark.
+
+        Args:
+            calculator: ASE calculator or model name.
+            **kwargs: Merged into ``SurfaceCalc`` (defaults ``fmax=0.05``, ``optimizer="FIRE"``).
+
+        Returns:
+            Configured ``SurfaceCalc``.
+        """
+        kwargs.setdefault("fmax", 0.05)
+        kwargs.setdefault("optimizer", "FIRE")
+        return SurfaceCalc(calculator, **kwargs)
+
+    def prepare_inputs(
+        self, surface_calc: SurfaceCalc, structures: list[dict[str, Any]], n_jobs: int | None
+    ) -> list[dict[str, Any] | None]:
+        """
+        Returns the ``SurfaceCalc`` input of each entry, or None where the bulk relaxation failed.
+
+        Args:
+            surface_calc: ``SurfaceCalc`` whose calculator and relaxation settings are used for the bulk.
+            structures: Inputs of the entries to be calculated.
+            n_jobs: ``joblib`` parallelism for the bulk relaxations.
+
+        Returns:
+            ``SurfaceCalc`` inputs ``{"slab": ..., "bulk_energy_per_atom": ...}`` in benchmark order, None where the
+            bulk relaxation failed.
+        """
+        relaxer = RelaxCalc(
+            surface_calc.calculator,
+            **{
+                "fmax": surface_calc.fmax,
+                "optimizer": surface_calc.optimizer,
+                "max_steps": surface_calc.max_steps,
+                "relax_cell": surface_calc.relax_bulk,
+                "relax_atoms": surface_calc.relax_bulk,
+            }
+            | (surface_calc.relax_calc_kwargs or {}),
+        )
+        bulks: list[Structure] = []
+        for structure in structures:
+            if structure["bulk"] not in bulks:
+                bulks.append(structure["bulk"])
+        relaxed: list[tuple[float, np.ndarray] | None] = []
+        for bulk, bulk_opt in zip(bulks, relaxer.calc_many(bulks, n_jobs=n_jobs, allow_errors=True), strict=True):
+            if bulk_opt is None:
+                relaxed.append(None)
+                continue
+            deformation = np.linalg.inv(bulk.lattice.matrix) @ bulk_opt["final_structure"].lattice.matrix
+            relaxed.append((bulk_opt["energy"] / len(bulk), deformation))
+        inputs: list[dict[str, Any] | None] = []
+        for structure in structures:
+            reference = relaxed[bulks.index(structure["bulk"])]
+            if reference is None:
+                inputs.append(None)
+                continue
+            energy_per_atom, deformation = reference
+            slab = structure["slab"].copy()
+            slab.lattice = Lattice(slab.lattice.matrix @ deformation)
+            inputs.append({"slab": slab, "bulk_energy_per_atom": energy_per_atom})
         return inputs
 
 
