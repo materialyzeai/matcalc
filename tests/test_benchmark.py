@@ -16,6 +16,7 @@ from pymatgen.core import Lattice, Structure
 import matcalc.benchmark
 from matcalc import LAMMPSCalculator, PropCalc, RelaxCalc
 from matcalc.benchmark import (
+    AdsorptionBenchmark,
     BarrierBenchmark,
     BenchmarkSuite,
     CheckpointFile,
@@ -161,6 +162,13 @@ def test_surface_benchmark(matpes_calculator: PESCalculator) -> None:
     results = benchmark.run(matpes_calculator, "toy", n_jobs=1)
     assert len(results) == 2
     assert np.abs(results["gamma_surf_toy"] - results["gamma_surf_DFT"]).mean() == pytest.approx(0.0534, abs=1e-2)
+
+
+def test_adsorption_benchmark(matpes_calculator: PESCalculator) -> None:
+    benchmark = AdsorptionBenchmark(seed=5, n_samples=2)
+    results = benchmark.run(matpes_calculator, "toy", n_jobs=1)
+    assert len(results) == 2
+    assert np.abs(results["E_ads_toy"] - results["E_ads_DFT"]).mean() == pytest.approx(0.0662, abs=1e-4)
 
 
 def test_barrier_benchmark(matpes_calculator: PESCalculator) -> None:
@@ -548,3 +556,20 @@ def test_qha_benchmark_entry_settings(tmp_path: Path, Cu: Structure) -> None:
     assert results["K_T_emt"][0] > 0
     assert np.isnan(results["K_T_emt"][1])
     assert benchmark.structures[0]["structure"] == cu
+
+
+@pytest.mark.ase_only(reason="uses ASE's EMT calculator, which has no LAMMPS representation")
+def test_adsorption_benchmark_gas_references(tmp_path: Path) -> None:
+    coords = [[0, 0, 2], [1.275, 1.275, 3.8], [0, 0, 5.5]]
+    adslab = Structure(Lattice.tetragonal(2.55, 20), ["Cu", "Cu", "H"], coords, coords_are_cartesian=True)
+    entries = []
+    for x in ("H", "F"):
+        gas = Structure(Lattice.cubic(15), [x, x], [[7.5, 7.5, 7.1], [7.5, 7.5, 7.9]], coords_are_cartesian=True)
+        structure = {"slab": Structure.from_sites(adslab[:2]), "adslab": adslab, "gas_references": [[gas, 0.5]]}
+        entries.append({"reaction_id": f"H-Cu-{x}2", "structure": structure, "adsorption_energy": 0.0})
+    path = tmp_path / "adsorption-bench.json.gz"
+    dumpfn(entries, path)
+
+    results = AdsorptionBenchmark(benchmark_name=path).run(EMT(), "emt", n_jobs=1)
+    assert np.isfinite(results["E_ads_emt"][0])
+    assert np.isnan(results["E_ads_emt"][1])
