@@ -19,7 +19,7 @@ from matminer.featurizers.site import CrystalNNFingerprint
 from matminer.featurizers.structure import SiteStatsFingerprint
 from monty.json import MontyDecoder
 from monty.serialization import dumpfn, loadfn
-from pymatgen.core import Lattice, Structure
+from pymatgen.core import Lattice, Molecule, Structure
 from pymatgen.symmetry.analyzer import SpacegroupAnalyzer
 from scipy.optimize import curve_fit
 from tqdm import tqdm
@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 
     from ._base import PropCalc
 
+from ._adsorption import AdsorptionCalc
 from ._base import _worker_thread_cap
 from ._diffusion import DiffusionCalc
 from ._elasticity import ElasticityCalc
@@ -1354,6 +1355,94 @@ class KappaBenchmark(Benchmark):
             "thermal_conductivity_kwargs": {"is_isotope": True, "transport_type": "SMM19"},
         }
         return Phonon3Calc(calculator, **(defaults | kwargs))
+
+
+class AdsorptionBenchmark(Benchmark):
+    """Adsorption benchmark: compares adsorption energies to reference data."""
+
+    def __init__(
+        self,
+        index_name: str = "reaction_id",
+        benchmark_name: str | Path = "cmr-pbe-adsorption-2026.1.json.gz",
+        **kwargs,  # noqa:ANN003
+    ) -> None:
+        """
+        Initializes the AdsorptionBenchmark instance with the adsorption energy as the property.
+
+        Args:
+            index_name: Primary key field name.
+            benchmark_name: Remote filename or local benchmark path.
+            **kwargs: Forwarded to ``Benchmark``.
+        """
+        kwargs.setdefault("properties", ("adsorption_energy",))
+        kwargs.setdefault("property_rename_map", {"adsorption_energy": "E_ads"})
+        super().__init__(benchmark_name, index_name=index_name, **kwargs)
+
+    def get_prop_calc(self, calculator: str | Calculator, **kwargs: Any) -> AdsorptionCalc:
+        """
+        Returns the adsorption calculator used for the benchmark.
+
+        Args:
+            calculator: ASE calculator or model name.
+            **kwargs: Merged into ``AdsorptionCalc`` (defaults ``relax_adslab=False``, ``relax_slab=False``,
+                ``relax_adsorbate=False``).
+
+        Returns:
+            Configured ``AdsorptionCalc``.
+        """
+        defaults: dict[str, Any] = {"relax_adslab": False, "relax_slab": False, "relax_adsorbate": False}
+        return AdsorptionCalc(calculator, **(defaults | kwargs))
+
+    def prepare_inputs(
+        self, adsorption_calc: AdsorptionCalc, structures: list[dict[str, Any]], n_jobs: int | None
+    ) -> list[dict[str, Any] | None]:
+        """
+        Returns the ``AdsorptionCalc`` input of each entry, or None where a gas-phase reference failed.
+
+        Args:
+            adsorption_calc: ``AdsorptionCalc`` whose calculator and adsorbate relaxation settings are used for the
+                molecules.
+            structures: Inputs of the entries to be calculated.
+            n_jobs: ``joblib`` parallelism for the gas-phase references.
+
+        Returns:
+            ``AdsorptionCalc`` inputs in benchmark order, None where a gas-phase reference failed.
+        """
+        molecules: list[Structure] = []
+        for structure in structures:
+            for molecule, _ in structure["gas_references"]:
+                if molecule not in molecules:
+                    molecules.append(molecule)
+        relaxer = RelaxCalc(
+            adsorption_calc.calculator,
+            **{
+                "fmax": adsorption_calc.fmax,
+                "optimizer": adsorption_calc.optimizer,
+                "max_steps": adsorption_calc.max_steps,
+                "relax_cell": False,
+                "relax_atoms": adsorption_calc.relax_adsorbate,
+            }
+            | (adsorption_calc.relax_calc_kwargs or {}),
+        )
+        energies = [
+            None if r is None else r["energy"] for r in relaxer.calc_many(molecules, n_jobs=n_jobs, allow_errors=True)
+        ]
+        inputs: list[dict[str, Any] | None] = []
+        for structure in structures:
+            references = [(energies[molecules.index(molecule)], c) for molecule, c in structure["gas_references"]]
+            if any(energy is None for energy, _ in references):
+                inputs.append(None)
+                continue
+            adsorbate = Molecule.from_sites(structure["adslab"][len(structure["slab"]) :])
+            inputs.append(
+                structure
+                | {
+                    "adsorbate": adsorbate,
+                    "final_adsorbate": adsorbate,
+                    "adsorbate_energy": sum(c * energy for energy, c in references),
+                }
+            )
+        return inputs
 
 
 class SofteningBenchmark:
