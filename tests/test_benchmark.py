@@ -72,12 +72,12 @@ def test_get_benchmark_data() -> None:
 # model and compete with the other xdist workers for the CI runner's 4 vCPUs (test_phonon_benchmark: 503 s on CI).
 # Parallel calc_many is covered in test_base.py and test_chain.py.
 def test_equilibrium_benchmark(matpes_calculator: PESCalculator) -> None:
-    benchmark = EquilibriumBenchmark(seed=1, n_samples=2, perturb_seeds=(0, 1))
+    benchmark = EquilibriumBenchmark(seed=1, n_samples=2, perturb_seeds=(0, 1), elemental_refs="MatPES-PBE")
     results = benchmark.run(matpes_calculator, "toy", n_jobs=1)
     assert len(results) == 4
     assert results["perturb_seed"].tolist() == [0, 1, 0, 1]
-    assert results["d_toy"].mean() == pytest.approx(0.2392, abs=1e-1)
-    assert np.abs(results["Eform_toy"] - results["Eform_DFT"]).mean() == pytest.approx(0.05689055202524909, abs=1e-1)
+    assert results["d_toy"].mean() == pytest.approx(0.3303, abs=1e-1)
+    assert np.abs(results["Eform_toy"] - results["Eform_DFT"]).mean() == pytest.approx(0.0087, abs=1e-1)
 
 
 def test_equilibrium_benchmark_emt(tmp_path: Path) -> None:
@@ -93,7 +93,10 @@ def test_equilibrium_benchmark_emt(tmp_path: Path) -> None:
     )
     expanded = cu.copy()
     expanded.scale_lattice(1.3 * cu.volume)
-    refs = {"Cu": {"structure": [cu, cu.copy().perturb(0.1, seed=0), expanded], "cohesive_energy_per_atom": -1e-6}}
+    refs = {
+        "Cu": {"structure": [cu, cu.copy().perturb(0.1, seed=0), expanded], "cohesive_energy_per_atom": -1e-6},
+        "Si": {"structure": [si], "cohesive_energy_per_atom": -1.0},
+    }
     static = {"relax_atoms": False, "relax_cell": False}
     benchmark = EquilibriumBenchmark(
         benchmark_name=path, perturb_seeds=(0, 1), elemental_refs=refs, relax_calc_kwargs=static
