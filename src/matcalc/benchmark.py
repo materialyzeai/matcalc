@@ -7,6 +7,7 @@ import gzip
 import json
 import logging
 import random
+import statistics
 from contextlib import nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -393,33 +394,26 @@ class Benchmark(metaclass=abc.ABCMeta):
 
 
 class EquilibriumBenchmark(Benchmark):
-    """
-    Represents a benchmark for evaluating and analyzing equilibrium properties of materials.
-    This benchmark utilizes a dataset and provides functionality for property calculation
-    and result processing. The class is designed to work with a predefined framework for
-    benchmarking equilibrium properties. The benchmark dataset contains data such as relaxed
-    structures, un-/corrected formation energy along with additional metadata. This class
-    supports configurability through metadata files, index names, and additional benchmark
-    properties. It relies on external calculators and utility classes for property computations
-    and result handling.
-    """
+    """Equilibrium benchmark: compares relaxed structures and formation energies to reference data."""
 
     def __init__(
         self,
         index_name: str = "material_id",
-        benchmark_name: str | Path = "wbm-random-pbe52-equilibrium-2025.1.json.gz",
+        benchmark_name: str | Path = "wbm-random-pbe-equilibrium-2025.1.json.gz",
         folder_name: str = "default_folder",
+        perturb_seeds: Sequence[int] | None = None,
         **kwargs,  # noqa:ANN003
     ) -> None:
         """
-        Initializes the EquilibriumBenchmark instance with specified benchmark metadata and
-        configuration parameters. It sets up the benchmark with the necessary properties
-        required for equilibrium benchmark analysis.
+        Initializes the EquilibriumBenchmark instance with the structure and the formation energy as properties and the
+        formula as an additional field.
 
         Args:
             index_name: Primary key field in benchmark rows.
             benchmark_name: Remote filename or local path to benchmark JSON.
             folder_name: Label for file/artifact grouping.
+            perturb_seeds: Seeds of the random perturbation; every structure is relaxed once per seed. None relaxes
+                every structure once, unseeded.
             **kwargs: Forwarded to ``Benchmark`` (properties, sampling, etc.).
         """
         self.folder_name = folder_name
@@ -427,26 +421,30 @@ class EquilibriumBenchmark(Benchmark):
         kwargs.setdefault("property_rename_map", {"formation_energy_per_atom": "Eform"})
         kwargs.setdefault("other_fields", ("formula",))
         super().__init__(benchmark_name, index_name=index_name, **kwargs)
+        seeds = (None,) if perturb_seeds is None else perturb_seeds
+        self.structures = [{"structure": st, "perturb_seed": s} for st in self.structures for s in seeds]
+        if perturb_seeds is not None:
+            self.ground_truth = [row | {"perturb_seed": s} for row in self.ground_truth for s in perturb_seeds]
 
     def get_prop_calc(self, calculator: str | Calculator, **kwargs: Any) -> PropCalc:
         """
-        Returns a property calculation object for performing relaxation and formation energy
-        calculations. This method initializes the stability calculator using the provided
-        Calculator object and any additional configuration parameters.
+        Returns the formation energy calculator used for the benchmark.
 
         Args:
             calculator: ASE calculator or model name.
-            **kwargs: Merged into ``EnergeticsCalc`` (after elemental ref prep).
+            **kwargs: Merged into ``EnergeticsCalc`` (defaults ``elemental_refs="MP-PBE"``, ``use_gs_reference=True``,
+                ``fmax=0.05``, ``perturb_distance=0.1``, ``relax_structure=False``); ``elemental_refs`` may also be
+                ``"MP-r2SCAN"``, ``"MatPES-PBE"``, ``"MatPES-r2SCAN"`` or a dict.
 
         Returns:
-            ``EnergeticsCalc`` with MP-PBE elemental references relaxed per element.
+            Configured ``EnergeticsCalc``.
         """
-        self._prepare_elemental_refs(calculator)
         defaults: dict[str, Any] = {
-            "elemental_refs": self.elemental_refs,
+            "elemental_refs": "MP-PBE",
             "use_gs_reference": True,
             "fmax": 0.05,
             "perturb_distance": 0.1,
+            "relax_structure": False,
         }
         return EnergeticsCalc(calculator, **(defaults | kwargs))
 
@@ -469,6 +467,36 @@ class EquilibriumBenchmark(Benchmark):
                 result["formation_energy_per_atom"] if result is not None else float("nan")
             ),
         }
+
+    def prepare_inputs(
+        self, energetics_calc: EnergeticsCalc, structures: list[dict[str, Any]], n_jobs: int | None
+    ) -> list[dict[str, Any] | None]:
+        """
+        Returns the ``EnergeticsCalc`` input of each entry, or None where the relaxation failed, and sets the elemental
+        references of ``energetics_calc``.
+
+        Args:
+            energetics_calc: ``EnergeticsCalc`` whose calculator, relaxation and perturbation settings are used.
+            structures: Inputs of the entries to be calculated.
+            n_jobs: ``joblib`` parallelism for the relaxations.
+
+        Returns:
+            ``EnergeticsCalc`` inputs in benchmark order, None where the relaxation failed.
+        """
+        relaxer = RelaxCalc(
+            energetics_calc.calculator,
+            **{"fmax": energetics_calc.fmax, "optimizer": energetics_calc.optimizer}
+            | (energetics_calc.relax_calc_kwargs or {}),
+        )
+        self._prepare_elemental_refs(relaxer, energetics_calc.elemental_refs, structures, n_jobs)
+        energetics_calc.elemental_refs = self.elemental_refs
+        distance = energetics_calc.perturb_distance
+        seeds = [energetics_calc.perturb_seed if s["perturb_seed"] is None else s["perturb_seed"] for s in structures]
+        perturbed = [
+            s["structure"] if distance is None else s["structure"].copy().perturb(distance, min_distance=0.0, seed=seed)
+            for s, seed in zip(structures, seeds, strict=True)
+        ]
+        return list(relaxer.calc_many(perturbed, n_jobs=n_jobs, allow_errors=True))
 
     def run(
         self,
@@ -541,37 +569,41 @@ class EquilibriumBenchmark(Benchmark):
 
         return results_df
 
-    def _prepare_elemental_refs(self, calculator: str | Calculator) -> None:
+    def _prepare_elemental_refs(
+        self, relaxer: RelaxCalc, refs: dict, structures: list[dict[str, Any]], n_jobs: int | None
+    ) -> None:
         """
-        Helper function to prepare and cache ground-state reference energies for all elements in the benchmark.
+        Helper function to prepare ground-state reference energies for all elements in the benchmark.
 
-        This method performs the following steps exactly once per Benchmark instance:
-        1. Load the full elemental references.
-        2. Traverse `self.structures` to collect the set of unique element symbols needed.
-        3. For each symbol:
-            a. Retrieve its reference structure(s) from the full dataset.
-            b. Use RelaxCalc to relax each structure and calculate the energy.
-            c. Screen out the minimum energy per atom among those structures.
-        4. Populate `self.elemental_refs` as a dict mapping each elemental symbol.
-
-        After this run, subsequent calls into EnergeticsCalc with use_gs_reference=True
-        will simply look up values in `self.elemental_refs`, avoiding repeated relaxations.
+        This method performs the following steps:
+        1. Traverse `structures` to collect the set of unique element symbols needed.
+        2. For each symbol:
+            a. Retrieve its reference structure(s) from `refs`.
+            b. Use `relaxer` to relax each structure and calculate the energy.
+        3. Populate `self.elemental_refs` as a dict mapping each elemental symbol.
 
         Args:
-            calculator: ASE calculator or universal model name for elemental relaxations.
+            relaxer: ``RelaxCalc`` for the elemental relaxations.
+            refs: Elemental references with the reference structures.
+            structures: Inputs of the entries to be calculated.
+            n_jobs: ``joblib`` parallelism for the relaxations.
         """
-        full_refs = loadfn(Path(__file__).parent / "elemental_refs" / "MP-PBE-Element-Refs.json.gz")
-        needed_els = {el.symbol for struct in self.structures for el in struct.composition.elements}
-        relaxer = RelaxCalc(calculator, fmax=0.05)
+        needed_els = {el.symbol for s in structures for el in s["structure"].composition.elements}
         self.elemental_refs = {}
-        for el in needed_els:
-            info = full_refs[el]
+        for el in needed_els & refs.keys():
+            info = refs[el]
             struct_list = [info["structure"]] if not isinstance(info["structure"], list) else info["structure"]
-            energy_per_atom = [
-                r["energy"] / r["final_structure"].num_sites for r in relaxer.calc_many(struct_list) if r is not None
+            relaxed = [
+                (r["energy"] / r["final_structure"].num_sites, r["is_converged"])
+                for r in relaxer.calc_many(struct_list, n_jobs=n_jobs, allow_errors=True)
+                if r is not None
             ]
+            if not relaxed:
+                continue
+            median = statistics.median(e for e, _ in relaxed)
+            e_coh = abs(info["cohesive_energy_per_atom"])
             self.elemental_refs[el] = {
-                "energy_per_atom": min(energy_per_atom),
+                "energy_per_atom": min((not conv, e) for e, conv in relaxed if median - e <= e_coh)[1]
             }
 
 

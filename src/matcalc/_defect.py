@@ -58,7 +58,7 @@ class DefectCalc(PropCalc):
         optimizer: str | Optimizer = "BFGS",
         max_steps: int = 500,
         chemical_potentials: dict[str, float] | None = None,
-        elemental_refs: Literal["MP-PBE", "MatPES-PBE", "MatPES-r2SCAN"] | dict = "MatPES-PBE",
+        elemental_refs: Literal["MP-PBE", "MP-r2SCAN", "MatPES-PBE", "MatPES-r2SCAN"] | dict = "MatPES-PBE",
         relax_calc_kwargs: dict[str, Any] | None = None,
     ) -> None:
         """Initialize the defect protocol.
@@ -74,7 +74,7 @@ class DefectCalc(PropCalc):
             chemical_potentials: Chemical potentials (eV/atom) by element symbol, overriding the
                 defaults described in the class docstring. Required for the host elements of a compound,
                 and they should satisfy ``sum_i n_i mu_i`` = bulk energy per formula unit.
-            elemental_refs: ``"MP-PBE"``, ``"MatPES-PBE"``, ``"MatPES-r2SCAN"`` or a custom dict
+            elemental_refs: ``"MP-PBE"``, ``"MP-r2SCAN"``, ``"MatPES-PBE"``, ``"MatPES-r2SCAN"`` or a custom dict
                 mapping element symbols to ``{"structure": ...}``. The reference structures are
                 relaxed with this calculator when a chemical potential is needed.
             relax_calc_kwargs: Extra arguments for RelaxCalc, overriding the settings above for all

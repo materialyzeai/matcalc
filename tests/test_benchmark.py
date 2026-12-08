@@ -72,11 +72,47 @@ def test_get_benchmark_data() -> None:
 # model and compete with the other xdist workers for the CI runner's 4 vCPUs (test_phonon_benchmark: 503 s on CI).
 # Parallel calc_many is covered in test_base.py and test_chain.py.
 def test_equilibrium_benchmark(matpes_calculator: PESCalculator) -> None:
-    benchmark = EquilibriumBenchmark(seed=1, n_samples=2)
+    benchmark = EquilibriumBenchmark(seed=1, n_samples=2, perturb_seeds=(0, 1))
     results = benchmark.run(matpes_calculator, "toy", n_jobs=1)
-    assert len(results) == 2
+    assert len(results) == 4
+    assert results["perturb_seed"].tolist() == [0, 1, 0, 1]
     assert results["d_toy"].mean() == pytest.approx(0.2392, abs=1e-1)
     assert np.abs(results["Eform_toy"] - results["Eform_DFT"]).mean() == pytest.approx(0.05689055202524909, abs=1e-1)
+
+
+def test_equilibrium_benchmark_emt(tmp_path: Path) -> None:
+    cu = Structure(Lattice.cubic(3.6), ["Cu"] * 4, [[0, 0, 0], [0, 0.5, 0.5], [0.5, 0, 0.5], [0.5, 0.5, 0]])
+    si = Structure(Lattice.cubic(5.43), ["Si", "Si"], [[0, 0, 0], [0.25, 0.25, 0.25]])
+    path = tmp_path / "equilibrium.json"
+    dumpfn(
+        [
+            {"material_id": m, "formula": st.formula, "structure": st, "formation_energy_per_atom": 0.0}
+            for m, st in (("cu", cu), ("si", si))
+        ],
+        path,
+    )
+    expanded = cu.copy()
+    expanded.scale_lattice(1.3 * cu.volume)
+    refs = {"Cu": {"structure": [cu, cu.copy().perturb(0.1, seed=0), expanded], "cohesive_energy_per_atom": -1e-6}}
+    static = {"relax_atoms": False, "relax_cell": False}
+    benchmark = EquilibriumBenchmark(
+        benchmark_name=path, perturb_seeds=(0, 1), elemental_refs=refs, relax_calc_kwargs=static
+    )
+    results = benchmark.run(EMT(), "emt", n_jobs=1, include_full_results=True)
+
+    assert results["perturb_seed"].tolist() == [0, 1, 0, 1]
+    assert results["is_converged"][:2].tolist() == [False, False]
+    relaxer = RelaxCalc(EMT(), **static)
+    e_ref = relaxer.calc(expanded)["energy"] / 4
+    for seed, (structure, e_form) in enumerate(
+        zip(results["structure_emt"][:2], results["Eform_emt"][:2], strict=True)
+    ):
+        expected = relaxer.calc(cu.copy().perturb(distance=0.1, min_distance=0.0, seed=seed))
+        assert not expected["is_converged"]
+        assert np.allclose(structure.cart_coords, expected["final_structure"].cart_coords, atol=1e-6)
+        assert e_form == pytest.approx(expected["energy"] / 4 - e_ref)
+    assert results["Eform_emt"][2:].isna().all()
+    assert results["d_emt"][2:].isna().all()
 
 
 def test_elasticity_benchmark(matpes_calculator: PESCalculator) -> None:
@@ -383,16 +419,6 @@ def test_sampling_does_not_reset_global_rng(local_dataset: Path) -> None:
     assert [r["mp_id"] for r in benchmark.ground_truth] == [d["mp_id"] for d in random.sample(loadfn(local_dataset), 5)]
 
 
-def test_equilibrium_benchmark_failed_structure(local_dataset: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # A failed calculation yields NaN in the structure column; the fingerprint step must not crash on it.
-    monkeypatch.setattr(EquilibriumBenchmark, "get_prop_calc", lambda *_args, **_kwargs: _FakeCalc(fail=(1,)))
-    results = EquilibriumBenchmark(benchmark_name=local_dataset, seed=1, n_samples=2).run(None, "toy", n_jobs=1)
-    assert len(results) == 2
-    assert results["d_toy"].iloc[0] == pytest.approx(0, abs=1e-8)
-    assert np.isnan(results["d_toy"].iloc[1])
-    assert np.isnan(results["Eform_toy"].iloc[1])
-
-
 def test_checkpoint_mismatch_raises(local_dataset: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ElasticityBenchmark, "get_prop_calc", lambda *_args, **_kwargs: _FakeCalc())
     chkpt = local_dataset.parent / "checkpoint.json"
@@ -427,16 +453,13 @@ def test_checkpoint_save_is_atomic(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     assert json.loads(path.read_text()) == [{"a": 1}]
 
 
-def test_prop_calc_kwargs_override(local_dataset: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_prop_calc_kwargs_override(local_dataset: Path) -> None:
     # User kwargs must override the benchmark defaults instead of raising "multiple values for keyword argument".
     benchmark = PhononBenchmark(benchmark_name=local_dataset, n_samples=1)
     prop_calc = benchmark.get_prop_calc(_PLACEHOLDER_CALC, fmax=0.1, write_phonon="ph.yaml")
     assert prop_calc.fmax == 0.1
     assert prop_calc.write_phonon == "ph.yaml"
 
-    monkeypatch.setattr(
-        EquilibriumBenchmark, "_prepare_elemental_refs", lambda self, _calc: setattr(self, "elemental_refs", {})
-    )
     prop_calc = EquilibriumBenchmark(benchmark_name=local_dataset, n_samples=1).get_prop_calc(
         _PLACEHOLDER_CALC, fmax=0.1, perturb_distance=None
     )

@@ -243,10 +243,17 @@ def test_energetics_calculator_instance_warns(matpes_calculator: PESCalculator) 
     assert energetics_calc.elemental_refs == loadfn(ELEMENTAL_REFS_DIR / "MatPES-PBE-Element-Refs.json.gz")
 
 
-@pytest.mark.parametrize("refs", ["MatPES-r2SCAN", "MP-PBE"])
+@pytest.mark.parametrize("refs", ["MatPES-r2SCAN", "MP-PBE", "MP-r2SCAN"])
 def test_energetics_explicit_refs_respected(refs: str, matpes_calculator: PESCalculator) -> None:
     """An explicit elemental_refs value is used as given, without inference or warning."""
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         energetics_calc = EnergeticsCalc(matpes_calculator, elemental_refs=refs)  # type: ignore[arg-type]
     assert energetics_calc.elemental_refs == loadfn(ELEMENTAL_REFS_DIR / f"{refs}-Element-Refs.json.gz")
+
+
+@pytest.mark.parametrize("refs", ["MP-PBE", "MP-r2SCAN", "MatPES-PBE", "MatPES-r2SCAN"])
+def test_elemental_refs_cohesive_energy(refs: str) -> None:
+    for entry in loadfn(ELEMENTAL_REFS_DIR / f"{refs}-Element-Refs.json.gz").values():
+        e_gs = np.min(entry["energy_per_atom"])
+        assert entry["cohesive_energy_per_atom"] == pytest.approx(e_gs - entry["energy_atomic"])
