@@ -80,6 +80,7 @@ def test_equilibrium_benchmark(matpes_calculator: PESCalculator) -> None:
     assert np.abs(results["Eform_toy"] - results["Eform_DFT"]).mean() == pytest.approx(0.0087, abs=1e-1)
 
 
+@pytest.mark.ase_only(reason="uses ASE's EMT calculator, which has no LAMMPS representation")
 def test_equilibrium_benchmark_emt(tmp_path: Path) -> None:
     cu = Structure(Lattice.cubic(3.6), ["Cu"] * 4, [[0, 0, 0], [0, 0.5, 0.5], [0.5, 0, 0.5], [0.5, 0.5, 0]])
     si = Structure(Lattice.cubic(5.43), ["Si", "Si"], [[0, 0, 0], [0.25, 0.25, 0.25]])
