@@ -26,7 +26,7 @@ def _infer_elemental_refs(calculator: Calculator | str) -> Literal["MatPES-PBE",
     """Pick the builtin MatPES elemental reference set matching the calculator's training functional.
 
     The functional is read from the ``-r2SCAN`` / ``-PBE`` token of the model name (resolved to its canonical name
-    first, so aliases such as ``"r2scan"`` work). ``"MP-PBE"`` is never inferred; pass it explicitly.
+    first, so aliases such as ``"r2scan"`` work). The MP sets are never inferred; pass them explicitly.
 
     Args:
         calculator: ASE calculator instance or model name string, as passed to ``EnergeticsCalc``.
@@ -48,8 +48,8 @@ def _infer_elemental_refs(calculator: Calculator | str) -> Literal["MatPES-PBE",
     warnings.warn(
         f"Cannot infer the DFT functional of {source}; using the 'MatPES-PBE' elemental references. Cohesive "
         "energies (and formation energies with use_gs_reference=True) combine the MLIP energy with these DFT "
-        "references, so pass elemental_refs='MatPES-r2SCAN', 'MatPES-PBE' or 'MP-PBE' to match the potential's "
-        "training functional.",
+        "references, so pass elemental_refs='MatPES-r2SCAN', 'MatPES-PBE', 'MP-r2SCAN' or 'MP-PBE' to match the "
+        "potential's training functional.",
         UserWarning,
         stacklevel=3,
     )
@@ -74,7 +74,7 @@ class EnergeticsCalc(PropCalc):
         self,
         calculator: Calculator | str,
         *,
-        elemental_refs: Literal["MP-PBE", "MatPES-PBE", "MatPES-r2SCAN"] | dict | None = None,
+        elemental_refs: Literal["MP-PBE", "MP-r2SCAN", "MatPES-PBE", "MatPES-r2SCAN"] | dict | None = None,
         fmax: float = 0.1,
         optimizer: str = "FIRE",
         perturb_distance: float | None = None,
@@ -86,7 +86,8 @@ class EnergeticsCalc(PropCalc):
         """
         Args:
             calculator: ASE calculator or universal model name string.
-            elemental_refs: ``"MP-PBE"``, ``"MatPES-PBE"``, ``"MatPES-r2SCAN"``, a custom dict, or None (default).
+            elemental_refs: ``"MP-PBE"``, ``"MP-r2SCAN"``, ``"MatPES-PBE"``, ``"MatPES-r2SCAN"``, a custom dict, or
+                None (default).
                 None infers the set from the model name: ``"MatPES-r2SCAN"`` for r2SCAN-trained models and
                 ``"MatPES-PBE"`` for PBE-trained models. If the functional cannot be inferred (an ASE Calculator
                 instance, or a name without a PBE/r2SCAN token), ``"MatPES-PBE"`` is used and a ``UserWarning``
