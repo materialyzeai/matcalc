@@ -138,6 +138,7 @@ MODEL_REGISTRY: dict[str, dict[str, Any]] = {
     "UMA-S-1.2": {"provider": "fairchem", "model": "uma-s-1p2", "task_name": "omat"},
     "UMA-S-1.1": {"provider": "fairchem", "model": "uma-s-1p1", "task_name": "omat"},
     "UMA-M-1.1": {"provider": "fairchem", "model": "uma-m-1p1", "task_name": "omat"},
+    "UMA-S-1.2.1-ft-MAD-r2SCAN": {"provider": "fairchem", "model": "uma-s-1p2p1-ft-r2scan", "task_name": "omat"},
     # UPET. MAD-1.0 is PBEsol and MAD-1.5/1.6 are r2SCAN. PET-OAM and PET-MAD-1.6 are
     # pretrained on OMat24 and fine-tuned on sAlex + MPtrj and MAD-1.6, respectively.
     "PET-OMat24-1.0.0-XS": {"provider": "upet", "model": "pet-omat-xs", "version": "1.0.0"},
@@ -233,6 +234,7 @@ MODEL_ALIASES: dict[str, str] = {
     "pet-mad-xs": "PET-OMat24-ft-MAD-r2SCAN-1.6.0-XS",
     "pet-mad-s": "PET-OMat24-ft-MAD-r2SCAN-1.6.0-S",
     "pet-mad-m": "PET-OMat24-ft-MAD-r2SCAN-1.6.0-M",
+    "uma-s-1.2.1-ft-r2scan": "UMA-S-1.2.1-ft-MAD-r2SCAN",
     # legacy MatGL spellings — keep working so existing code/notebooks don't break
     "tensornet-pes-matpes-pbe-2025.2": "TensorNet-MatPES-PBE-2025.2",
     "tensornet-pes-matpes-r2scan-2025.2": "TensorNet-MatPES-r2SCAN-2025.2",
