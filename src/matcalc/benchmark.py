@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import abc
+import copy
 import gzip
 import json
 import logging
@@ -10,7 +11,7 @@ import random
 import statistics
 from contextlib import nullcontext
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import numpy as np
 import pandas as pd
@@ -26,11 +27,12 @@ from scipy.optimize import curve_fit
 from tqdm import tqdm
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from ase.calculators.calculator import Calculator
 
     from ._base import PropCalc
+    from ._relaxation import RelaxCalc
 
 from ._adsorption import AdsorptionCalc
 from ._base import _worker_thread_cap
@@ -42,7 +44,6 @@ from ._neb import NEBCalc, _natural_key
 from ._phonon import PhononCalc
 from ._phonon3 import Phonon3Calc
 from ._qha import QHACalc
-from ._relaxation import RelaxCalc
 from ._stability import EnergeticsCalc
 from ._surface import SurfaceCalc
 from .backend import run_pes_calc
@@ -191,10 +192,14 @@ class Benchmark(metaclass=abc.ABCMeta):
         ground_truth: List of dict rows (converted to DataFrame in ``run``).
         calc_input_keys: Entry keys passed to the ``PropCalc`` together with the ``structure``.
         unit_conversion: Factor from the units of the ``PropCalc`` output to those of the reference data.
+        prop_calc_class: ``PropCalc`` returned by ``get_prop_calc``.
+        prop_calc_defaults: Default arguments of ``prop_calc_class``.
     """
 
     calc_input_keys: tuple[str, ...] = ()
     unit_conversion: float = 1.0
+    prop_calc_class: Callable[..., PropCalc]
+    prop_calc_defaults: ClassVar[dict[str, Any]] = {}
 
     def __init__(
         self,
@@ -265,37 +270,49 @@ class Benchmark(metaclass=abc.ABCMeta):
             return entry["structure"]
         return {"structure": entry["structure"]} | {k: entry[k] for k in self.calc_input_keys if k in entry}
 
-    @abc.abstractmethod
     def get_prop_calc(self, calculator: str | Calculator, **kwargs: Any) -> PropCalc:
         """
-        Abstract method to retrieve a property calculation object using the provided calculator and additional
-        parameters.
-        This method must be implemented by subclasses and will utilize the provided calculator to create a
-        `PropCalc` instance, possibly influenced by additional keyword arguments.
+        Returns ``prop_calc_class`` with ``prop_calc_defaults`` updated by ``kwargs``, dict values key by key.
 
         Args:
             calculator: ASE calculator or model name string.
-            **kwargs: Merged with ``self.kwargs`` in ``run`` (subclass dependent).
+            **kwargs: Arguments of ``prop_calc_class``.
 
         Returns:
             Configured ``PropCalc`` instance.
         """
+        settings = copy.deepcopy(self.prop_calc_defaults)
+        for key, value in kwargs.items():
+            is_dict = isinstance(settings.get(key), dict) and isinstance(value, dict)
+            settings[key] = settings[key] | value if is_dict else value
+        return self.prop_calc_class(calculator, **settings)
 
     def process_result(self, result: dict | None, model_name: str) -> dict:
         """
-        Returns each benchmark property in the units of the reference data, or NaN for each if the result is None.
+        Returns the prediction of the result, or NaN for each benchmark property if the result is None.
 
         Args:
             result: Output dict from ``PropCalc.calc``, or None on failure.
             model_name: Suffix tag for predicted columns.
 
         Returns:
-            ``{property}_{model_name}`` for each benchmark property.
+            Predictions with ``_{model_name}`` appended to the keys.
         """
-        return {
-            f"{p}_{model_name}": result[p] * self.unit_conversion if result is not None else float("nan")
-            for p in self.properties
-        }
+        if result is None:
+            return {f"{p}_{model_name}": float("nan") for p in self.properties}
+        return {f"{key}_{model_name}": value for key, value in self.get_prediction(result).items()}
+
+    def get_prediction(self, result: dict) -> dict[str, Any]:
+        """
+        Returns each benchmark property of a ``PropCalc`` result in the units of the reference data.
+
+        Args:
+            result: Output dict from ``PropCalc.calc``.
+
+        Returns:
+            Benchmark properties.
+        """
+        return {p: result[p] * self.unit_conversion for p in self.properties}
 
     def prepare_inputs(self, prop_calc: Any, structures: list[Any], n_jobs: int | None) -> list[Any]:  # noqa: ARG002
         """
@@ -382,7 +399,7 @@ class Benchmark(metaclass=abc.ABCMeta):
         if checkpoint and delete_checkpoint_on_finish:
             checkpoint.path.unlink(missing_ok=True)
 
-        results_df = pd.DataFrame(results)
+        results_df = self.finalize_results(pd.DataFrame(results), prop_calc, model_name)
         if self.property_rename_map:
 
             def _rename_property(col: str) -> str:
@@ -393,9 +410,68 @@ class Benchmark(metaclass=abc.ABCMeta):
             results_df = results_df.rename(columns=_rename_property)
         return results_df
 
+    def finalize_results(self, results: pd.DataFrame, prop_calc: Any, model_name: str) -> pd.DataFrame:  # noqa: ARG002
+        """
+        Returns the results of ``run``.
+
+        Args:
+            results: Ground-truth rows plus model predictions.
+            prop_calc: ``PropCalc`` from ``get_prop_calc``.
+            model_name: Label of the predicted columns.
+
+        Returns:
+            ``results``.
+        """
+        return results
+
+    def _get_relaxer(self, prop_calc: Any, **kwargs: Any) -> RelaxCalc:
+        """
+        Returns a ``RelaxCalc`` with the calculator and relaxation settings of ``prop_calc``.
+
+        Args:
+            prop_calc: ``PropCalc`` whose calculator, ``fmax``, ``optimizer``, ``max_steps`` and ``relax_calc_kwargs``
+                are used.
+            **kwargs: Further ``RelaxCalc`` arguments; ``relax_calc_kwargs`` of ``prop_calc`` take precedence.
+
+        Returns:
+            ``RelaxCalc``.
+        """
+        settings = {"fmax": prop_calc.fmax, "optimizer": prop_calc.optimizer, "max_steps": prop_calc.max_steps}
+        return prop_calc._relaxer(**settings | kwargs)  # noqa: SLF001
+
+    def _calc_distinct(
+        self, calc: PropCalc, items: list[Any], n_jobs: int | None
+    ) -> list[tuple[Any, dict[str, Any] | None]]:
+        """
+        Calculates each distinct item once.
+
+        Args:
+            calc: ``PropCalc`` applied to the items.
+            items: Items, e.g. the bulk structures of the entries.
+            n_jobs: ``joblib`` parallelism.
+
+        Returns:
+            For each item, the first equal item and its result, or None where the calculation failed.
+        """
+        distinct: list[Any] = []
+        for item in items:
+            if item not in distinct:
+                distinct.append(item)
+        results = list(calc.calc_many(distinct, n_jobs=n_jobs, allow_errors=True))
+        return [(distinct[i], results[i]) for i in (distinct.index(item) for item in items)]
+
 
 class EquilibriumBenchmark(Benchmark):
     """Equilibrium benchmark: compares relaxed structures and formation energies to reference data."""
+
+    prop_calc_class = EnergeticsCalc
+    prop_calc_defaults: ClassVar[dict[str, Any]] = {
+        "elemental_refs": "MP-PBE",
+        "use_gs_reference": True,
+        "fmax": 0.05,
+        "perturb_distance": 0.1,
+        "relax_structure": False,
+    }
 
     def __init__(
         self,
@@ -415,7 +491,8 @@ class EquilibriumBenchmark(Benchmark):
             folder_name: Label for file/artifact grouping.
             perturb_seeds: Seeds of the random perturbation; every structure is relaxed once per seed. None relaxes
                 every structure once, unseeded.
-            **kwargs: Forwarded to ``Benchmark`` (properties, sampling, etc.).
+            **kwargs: Forwarded to ``Benchmark`` (properties, sampling, etc.); ``elemental_refs`` may be ``"MP-PBE"``,
+                ``"MP-r2SCAN"``, ``"MatPES-PBE"``, ``"MatPES-r2SCAN"`` or a dict.
         """
         self.folder_name = folder_name
         kwargs.setdefault("properties", ("structure", "formation_energy_per_atom"))
@@ -427,46 +504,19 @@ class EquilibriumBenchmark(Benchmark):
         if perturb_seeds is not None:
             self.ground_truth = [row | {"perturb_seed": s} for row in self.ground_truth for s in perturb_seeds]
 
-    def get_prop_calc(self, calculator: str | Calculator, **kwargs: Any) -> PropCalc:
+    def get_prediction(self, result: dict) -> dict[str, Any]:
         """
-        Returns the formation energy calculator used for the benchmark.
+        Returns the relaxed structure and the formation energy per atom.
 
         Args:
-            calculator: ASE calculator or model name.
-            **kwargs: Merged into ``EnergeticsCalc`` (defaults ``elemental_refs="MP-PBE"``, ``use_gs_reference=True``,
-                ``fmax=0.05``, ``perturb_distance=0.1``, ``relax_structure=False``); ``elemental_refs`` may also be
-                ``"MP-r2SCAN"``, ``"MatPES-PBE"``, ``"MatPES-r2SCAN"`` or a dict.
+            result: ``EnergeticsCalc`` output.
 
         Returns:
-            Configured ``EnergeticsCalc``.
-        """
-        defaults: dict[str, Any] = {
-            "elemental_refs": "MP-PBE",
-            "use_gs_reference": True,
-            "fmax": 0.05,
-            "perturb_distance": 0.1,
-            "relax_structure": False,
-        }
-        return EnergeticsCalc(calculator, **(defaults | kwargs))
-
-    def process_result(self, result: dict | None, model_name: str) -> dict:
-        """
-        Processes the result dictionary containing final structures and formation energy per atom,
-        formats the keys according to the provided model name. If the result is None, default values
-        of NaN are returned for final structures or formation energy per atom.
-
-        Args:
-            result: ``EnergeticsCalc`` output dict, or None if calculation failed.
-            model_name: Suffix for column keys.
-
-        Returns:
-            Dict with ``structure_{model_name}`` and ``formation_energy_per_atom_{model_name}``.
+            ``structure`` and ``formation_energy_per_atom``.
         """
         return {
-            f"structure_{model_name}": (result["final_structure"] if result is not None else float("nan")),
-            f"formation_energy_per_atom_{model_name}": (
-                result["formation_energy_per_atom"] if result is not None else float("nan")
-            ),
+            "structure": result["final_structure"],
+            "formation_energy_per_atom": result["formation_energy_per_atom"],
         }
 
     def prepare_inputs(
@@ -484,11 +534,7 @@ class EquilibriumBenchmark(Benchmark):
         Returns:
             ``EnergeticsCalc`` inputs in benchmark order, None where the relaxation failed.
         """
-        relaxer = RelaxCalc(
-            energetics_calc.calculator,
-            **{"fmax": energetics_calc.fmax, "optimizer": energetics_calc.optimizer}
-            | (energetics_calc.relax_calc_kwargs or {}),
-        )
+        relaxer = self._get_relaxer(energetics_calc)
         self._prepare_elemental_refs(relaxer, energetics_calc.elemental_refs, structures, n_jobs)
         energetics_calc.elemental_refs = self.elemental_refs
         distance = energetics_calc.perturb_distance
@@ -499,55 +545,18 @@ class EquilibriumBenchmark(Benchmark):
         ]
         return list(relaxer.calc_many(perturbed, n_jobs=n_jobs, allow_errors=True))
 
-    def run(
-        self,
-        calculator: str | Calculator,
-        model_name: str,
-        *,
-        n_jobs: int | None = -1,
-        checkpoint_file: str | Path | None = None,
-        checkpoint_freq: int = 1000,
-        delete_checkpoint_on_finish: bool = True,
-        include_full_results: bool = False,
-        **kwargs,  # noqa:ANN003
-    ) -> pd.DataFrame:
+    def finalize_results(self, results: pd.DataFrame, prop_calc: Any, model_name: str) -> pd.DataFrame:  # noqa: ARG002
         """
-        Processes a collection of structures using a calculator, saves intermittent checkpoints,
-        and returns the results in a DataFrame. In addition to the base processing performed
-        by the parent class, this method computes the Euclidean distance between the relaxed
-        structure (obtained from the property calculation) and the reference DFT structure,
-        using SiteStatsFingerprint. The computed distance is added as a new column in the
-        results DataFrame with the key "distance_{model_name}".
-
-        This function supports parallel computation and allows for error tolerance during processing.
-        It retrieves a property calculator and utilizes it to calculate desired results for the given
-        set of structures. Checkpoints are saved periodically based on the specified frequency,
-        ensuring that progress is not lost in case of interruptions.
+        Returns the results with the fingerprint distance ``d_{model_name}`` to the DFT structure.
 
         Args:
-            calculator: ASE calculator or model name.
-            model_name: Label for predicted columns.
-            n_jobs: Parallelism for ``calc_many``.
-            checkpoint_file: Optional resume path.
-            checkpoint_freq: Checkpoint interval (structures).
-            delete_checkpoint_on_finish: Remove checkpoint after success.
-            include_full_results: Keep full ``calc`` dict keys.
-            **kwargs: Forwarded to ``Benchmark.run``.
+            results: Ground-truth rows plus model predictions.
+            prop_calc: ``EnergeticsCalc`` from ``get_prop_calc``.
+            model_name: Label of the predicted columns.
 
         Returns:
-            Results frame plus ``d_{model_name}`` structure fingerprint distance to DFT.
+            ``results`` with ``d_{model_name}``.
         """
-        results_df = super().run(
-            calculator,
-            model_name,
-            n_jobs=n_jobs,
-            checkpoint_file=checkpoint_file,
-            checkpoint_freq=checkpoint_freq,
-            delete_checkpoint_on_finish=delete_checkpoint_on_finish,
-            include_full_results=include_full_results,
-            **kwargs,
-        )
-
         ssf = SiteStatsFingerprint(
             CrystalNNFingerprint.from_preset("ops", distance_cutoffs=None, x_diff_weight=0),
             stats=("mean", "std_dev", "minimum", "maximum"),
@@ -563,12 +572,11 @@ class EquilibriumBenchmark(Benchmark):
                 logger.warning("EquilibriumBenchmark: fingerprint failed (%s): %s", type(exc).__name__, exc)
                 return np.nan
 
-        results_df[f"d_{model_name}"] = [
+        results[f"d_{model_name}"] = [
             _distance(model, dft)
-            for model, dft in zip(results_df[f"structure_{model_name}"], results_df["structure_DFT"], strict=True)
+            for model, dft in zip(results[f"structure_{model_name}"], results["structure_DFT"], strict=True)
         ]
-
-        return results_df
+        return results
 
     def _prepare_elemental_refs(
         self, relaxer: RelaxCalc, refs: dict, structures: list[dict[str, Any]], n_jobs: int | None
@@ -621,6 +629,9 @@ class ElasticityBenchmark(Benchmark):
     external calculators and utility classes for property computations and result handling.
     """
 
+    prop_calc_class = ElasticityCalc
+    prop_calc_defaults: ClassVar[dict[str, Any]] = {"fmax": 0.05, "units_GPa": True}
+
     def __init__(
         self,
         index_name: str = "mp_id",
@@ -646,42 +657,6 @@ class ElasticityBenchmark(Benchmark):
             **kwargs,
         )
 
-    def get_prop_calc(self, calculator: str | Calculator, **kwargs: Any) -> PropCalc:
-        """
-        Calculates and returns a property calculation object based on the provided
-        calculator and optional parameters. This is useful for initializing and
-        configuring a property calculation.
-
-        Args:
-            calculator: ASE calculator or model name.
-            **kwargs: Merged into ``ElasticityCalc`` (default ``fmax`` 0.05).
-
-        Returns:
-            Configured ``ElasticityCalc``.
-        """
-        kwargs.setdefault("fmax", 0.05)
-        kwargs.setdefault("units_GPa", True)
-        return ElasticityCalc(calculator, **kwargs)
-
-    def process_result(self, result: dict | None, model_name: str) -> dict:
-        """
-        Processes the result dictionary containing bulk and shear modulus values, adjusts
-        them by multiplying with a predefined conversion factor, and formats the keys
-        according to the provided model name. If the result is None, default values of
-        NaN are returned for both bulk and shear modulus.
-
-        Args:
-            result: ``ElasticityCalc`` output or None.
-            model_name: Column suffix for predictions.
-
-        Returns:
-            K and G in GPa as ``bulk_modulus_vrh_{model}``, ``shear_modulus_vrh_{model}``.
-        """
-        return {
-            f"bulk_modulus_vrh_{model_name}": (result["bulk_modulus_vrh"] if result is not None else float("nan")),
-            f"shear_modulus_vrh_{model_name}": (result["shear_modulus_vrh"] if result is not None else float("nan")),
-        }
-
 
 class PhononBenchmark(Benchmark):
     """
@@ -692,6 +667,14 @@ class PhononBenchmark(Benchmark):
     """
 
     calc_input_keys = ("supercell_matrix", "mesh")
+    prop_calc_class = PhononCalc
+    prop_calc_defaults: ClassVar[dict[str, Any]] = {
+        "fmax": 0.05,
+        "min_length": 15.0,
+        "write_phonon": False,
+        "supercell_matrix": None,
+        "mesh": None,
+    }
 
     def __init__(
         self,
@@ -723,44 +706,19 @@ class PhononBenchmark(Benchmark):
         for structure, row in zip(self.structures, self.ground_truth, strict=True):
             row[key] /= len(structure["structure"])
 
-    def get_prop_calc(self, calculator: str | Calculator, **kwargs: Any) -> PropCalc:
+    def get_prediction(self, result: dict) -> dict[str, Any]:
         """
-        Retrieves a phonon calculation instance based on the given calculator and
-        additional keyword arguments.
-
-        This function initializes and returns a `PhononCalc` object using the provided
-        calculator instance and any optional keyword arguments to configure the
-        calculation further.
+        Returns the heat capacity per atom at 300 K.
 
         Args:
-            calculator: ASE calculator or model name.
-            **kwargs: Merged into ``PhononCalc`` (defaults ``fmax=0.05``, ``min_length=15.0`` Å, no phonon YAML,
-                ``supercell_matrix=None``, ``mesh=None``).
+            result: ``PhononCalc`` output.
 
         Returns:
-            ``PhononCalc`` instance.
+            ``heat_capacity``.
         """
-        kwargs.setdefault("supercell_matrix", None)
-        kwargs.setdefault("mesh", None)
-        defaults: dict[str, Any] = {"fmax": 0.05, "min_length": 15.0, "write_phonon": False}
-        return PhononCalc(calculator, **(defaults | kwargs))
-
-    def process_result(self, result: dict | None, model_name: str) -> dict:
-        """
-        Processes the result dictionary to extract specific thermal property information for the provided model name.
-
-        Args:
-            result: ``PhononCalc`` output dict or None.
-            model_name: Column suffix.
-
-        Returns:
-            ``heat_capacity_{model_name}`` per atom at 300 K, interpolated on the thermal-properties temperature grid.
-        """
-        if result is None:
-            return {f"heat_capacity_{model_name}": float("nan")}
         thermal_properties = result["thermal_properties"]
         heat_capacity = np.interp(300, thermal_properties["temperatures"], thermal_properties["heat_capacity"])
-        return {f"heat_capacity_{model_name}": float(heat_capacity) / len(result["final_structure"])}
+        return {"heat_capacity": float(heat_capacity) / len(result["final_structure"])}
 
 
 class InterfaceBenchmark(Benchmark):
@@ -774,6 +732,13 @@ class InterfaceBenchmark(Benchmark):
     """
 
     unit_conversion = eVA2ToJm2
+    prop_calc_class = InterfaceCalc
+    prop_calc_defaults: ClassVar[dict[str, Any]] = {
+        "adhesion_energy": True,
+        "relax_bulk": False,
+        "relax_interface": False,
+        "relax_slab": False,
+    }
 
     def __init__(
         self,
@@ -799,26 +764,6 @@ class InterfaceBenchmark(Benchmark):
             **kwargs,
         )
 
-    def get_prop_calc(self, calculator: str | Calculator, **kwargs: Any) -> PropCalc:
-        """
-        Returns the interface calculator used for the benchmark.
-
-        Args:
-            calculator: ASE calculator or model name.
-            **kwargs: Merged into ``InterfaceCalc`` (defaults ``adhesion_energy=True``, ``relax_bulk=False``,
-                ``relax_interface=False``, ``relax_slab=False``).
-
-        Returns:
-            Configured ``InterfaceCalc``.
-        """
-        defaults: dict[str, Any] = {
-            "adhesion_energy": True,
-            "relax_bulk": False,
-            "relax_interface": False,
-            "relax_slab": False,
-        }
-        return InterfaceCalc(calculator, **(defaults | kwargs))
-
 
 class GBBenchmark(Benchmark):
     """
@@ -830,6 +775,8 @@ class GBBenchmark(Benchmark):
     """
 
     unit_conversion = eVA2ToJm2
+    prop_calc_class = GBCalc
+    prop_calc_defaults: ClassVar[dict[str, Any]] = {"fmax": 0.05, "optimizer": "FIRE"}
 
     def __init__(
         self,
@@ -855,20 +802,6 @@ class GBBenchmark(Benchmark):
             **kwargs,
         )
 
-    def get_prop_calc(self, calculator: str | Calculator, **kwargs: Any) -> GBCalc:
-        """
-        Returns the grain boundary calculator used for the benchmark.
-
-        Args:
-            calculator: ASE calculator or model name.
-            **kwargs: Merged into ``GBCalc`` (default ``fmax=0.05``).
-
-        Returns:
-            Configured ``GBCalc``.
-        """
-        kwargs.setdefault("fmax", 0.05)
-        return GBCalc(calculator, **kwargs)
-
     def prepare_inputs(
         self, gb_calc: GBCalc, structures: list[dict[str, Any]], n_jobs: int | None
     ) -> list[dict[str, Any] | None]:
@@ -884,25 +817,12 @@ class GBBenchmark(Benchmark):
             ``GBCalc`` inputs ``{"grain_boundary": ..., "bulk_energy_per_atom": ...}`` in benchmark order, None where
             the bulk relaxation failed.
         """
-        relaxer = RelaxCalc(
-            gb_calc.calculator,
-            **{
-                "fmax": gb_calc.fmax,
-                "optimizer": gb_calc.optimizer,
-                "max_steps": gb_calc.max_steps,
-                "relax_cell": gb_calc.relax_bulk,
-                "relax_atoms": gb_calc.relax_bulk,
-            }
-            | (gb_calc.relax_calc_kwargs or {}),
-        )
-        bulks: list[Structure] = []
-        for structure in structures:
-            if structure["bulk"] not in bulks:
-                bulks.append(structure["bulk"])
-        relaxed: list[tuple[float, float, float] | None] = []
-        for bulk, bulk_opt in zip(bulks, relaxer.calc_many(bulks, n_jobs=n_jobs, allow_errors=True), strict=True):
+        relaxer = self._get_relaxer(gb_calc, relax_cell=gb_calc.relax_bulk, relax_atoms=gb_calc.relax_bulk)
+        bulks = self._calc_distinct(relaxer, [s["bulk"] for s in structures], n_jobs)
+        inputs: list[dict[str, Any] | None] = []
+        for structure, (bulk, bulk_opt) in zip(structures, bulks, strict=True):
             if bulk_opt is None:
-                relaxed.append(None)
+                inputs.append(None)
                 continue
             initial, final = bulk.lattice, bulk_opt["final_structure"].lattice
             if SpacegroupAnalyzer(bulk).get_crystal_system() == "cubic":
@@ -910,21 +830,13 @@ class GBBenchmark(Benchmark):
             else:
                 s_a = (final.a + final.b) / (initial.a + initial.b)
                 s_c = final.c / initial.c
-            relaxed.append((bulk_opt["energy"] / len(bulk), s_a, s_c))
-        inputs: list[dict[str, Any] | None] = []
-        for structure in structures:
-            reference = relaxed[bulks.index(structure["bulk"])]
-            if reference is None:
-                inputs.append(None)
-                continue
-            energy_per_atom, s_a, s_c = reference
             matrix = structure["grain_boundary"].lattice.matrix
             normal = np.cross(matrix[0], matrix[1])
             normal /= np.linalg.norm(normal)
             projector = np.outer(normal, normal)
             grain_boundary = structure["grain_boundary"].copy()
             grain_boundary.lattice = Lattice(matrix @ (s_a * (np.eye(3) - projector) + s_c * projector))
-            inputs.append({"grain_boundary": grain_boundary, "bulk_energy_per_atom": energy_per_atom})
+            inputs.append({"grain_boundary": grain_boundary, "bulk_energy_per_atom": bulk_opt["energy"] / len(bulk)})
         return inputs
 
 
@@ -932,6 +844,8 @@ class SurfaceBenchmark(Benchmark):
     """Surface benchmark: compares surface energies to reference data."""
 
     unit_conversion = eVA2ToJm2
+    prop_calc_class = SurfaceCalc
+    prop_calc_defaults: ClassVar[dict[str, Any]] = {"fmax": 0.05, "optimizer": "FIRE"}
 
     def __init__(
         self,
@@ -957,21 +871,6 @@ class SurfaceBenchmark(Benchmark):
             **kwargs,
         )
 
-    def get_prop_calc(self, calculator: str | Calculator, **kwargs: Any) -> SurfaceCalc:
-        """
-        Returns the surface calculator used for the benchmark.
-
-        Args:
-            calculator: ASE calculator or model name.
-            **kwargs: Merged into ``SurfaceCalc`` (defaults ``fmax=0.05``, ``optimizer="FIRE"``).
-
-        Returns:
-            Configured ``SurfaceCalc``.
-        """
-        kwargs.setdefault("fmax", 0.05)
-        kwargs.setdefault("optimizer", "FIRE")
-        return SurfaceCalc(calculator, **kwargs)
-
     def prepare_inputs(
         self, surface_calc: SurfaceCalc, structures: list[dict[str, Any]], n_jobs: int | None
     ) -> list[dict[str, Any] | None]:
@@ -987,38 +886,19 @@ class SurfaceBenchmark(Benchmark):
             ``SurfaceCalc`` inputs ``{"slab": ..., "bulk_energy_per_atom": ...}`` in benchmark order, None where the
             bulk relaxation failed.
         """
-        relaxer = RelaxCalc(
-            surface_calc.calculator,
-            **{
-                "fmax": surface_calc.fmax,
-                "optimizer": surface_calc.optimizer,
-                "max_steps": surface_calc.max_steps,
-                "relax_cell": surface_calc.relax_bulk,
-                "relax_atoms": surface_calc.relax_bulk,
-            }
-            | (surface_calc.relax_calc_kwargs or {}),
+        relaxer = self._get_relaxer(
+            surface_calc, relax_cell=surface_calc.relax_bulk, relax_atoms=surface_calc.relax_bulk
         )
-        bulks: list[Structure] = []
-        for structure in structures:
-            if structure["bulk"] not in bulks:
-                bulks.append(structure["bulk"])
-        relaxed: list[tuple[float, np.ndarray] | None] = []
-        for bulk, bulk_opt in zip(bulks, relaxer.calc_many(bulks, n_jobs=n_jobs, allow_errors=True), strict=True):
-            if bulk_opt is None:
-                relaxed.append(None)
-                continue
-            deformation = np.linalg.inv(bulk.lattice.matrix) @ bulk_opt["final_structure"].lattice.matrix
-            relaxed.append((bulk_opt["energy"] / len(bulk), deformation))
+        bulks = self._calc_distinct(relaxer, [s["bulk"] for s in structures], n_jobs)
         inputs: list[dict[str, Any] | None] = []
-        for structure in structures:
-            reference = relaxed[bulks.index(structure["bulk"])]
-            if reference is None:
+        for structure, (bulk, bulk_opt) in zip(structures, bulks, strict=True):
+            if bulk_opt is None:
                 inputs.append(None)
                 continue
-            energy_per_atom, deformation = reference
+            deformation = np.linalg.inv(bulk.lattice.matrix) @ bulk_opt["final_structure"].lattice.matrix
             slab = structure["slab"].copy()
             slab.lattice = Lattice(slab.lattice.matrix @ deformation)
-            inputs.append({"slab": slab, "bulk_energy_per_atom": energy_per_atom})
+            inputs.append({"slab": slab, "bulk_energy_per_atom": bulk_opt["energy"] / len(bulk)})
         return inputs
 
 
@@ -1032,6 +912,9 @@ class BarrierBenchmark(Benchmark):
     barrier is NaN if the largest force component on the band or on the two endpoints is not below ``fmax``. The
     reference values and the predictions are in eV.
     """
+
+    prop_calc_class = NEBCalc
+    prop_calc_defaults: ClassVar[dict[str, Any]] = {"optimizer": "FIRE", "max_steps": 100, "k": 5.0}
 
     def __init__(
         self,
@@ -1055,97 +938,68 @@ class BarrierBenchmark(Benchmark):
             **kwargs,
         )
 
-    def get_prop_calc(self, calculator: str | Calculator, **kwargs: Any) -> NEBCalc:
+    def get_prediction(self, result: dict) -> dict[str, Any]:
         """
-        Returns the nudged elastic band calculator used for the benchmark.
+        Returns the barrier and the largest force component on the band.
 
         Args:
-            calculator: ASE calculator or model name.
-            **kwargs: Merged into ``NEBCalc`` (defaults ``optimizer="FIRE"``, ``max_steps=100``, ``k=5.0``).
+            result: ``NEBCalc`` output.
 
         Returns:
-            Configured ``NEBCalc``.
+            ``migration_barrier`` in eV and ``max_force`` in eV/A.
         """
-        defaults: dict[str, Any] = {"optimizer": "FIRE", "max_steps": 100, "k": 5.0}
-        return NEBCalc(calculator, **(defaults | kwargs))
-
-    def process_result(self, result: dict | None, model_name: str) -> dict:
-        """
-        Computes the barrier and the largest force component on the band. If the result is None, both are NaN.
-
-        Args:
-            result: ``NEBCalc`` output or None.
-            model_name: Column suffix for predictions.
-
-        Returns:
-            ``migration_barrier_{model_name}`` in eV and ``max_force_{model_name}`` in eV/A.
-        """
-        if result is None:
-            return {f"migration_barrier_{model_name}": float("nan"), f"max_force_{model_name}": float("nan")}
         energies = result["mep"].energies
         return {
-            f"migration_barrier_{model_name}": float(max(energies) - min(energies)),
-            f"max_force_{model_name}": float(np.abs(result["forces"]).max()),
+            "migration_barrier": float(max(energies) - min(energies)),
+            "max_force": float(np.abs(result["forces"]).max()),
         }
 
-    def run(self, calculator: str | Calculator, model_name: str, **kwargs: Any) -> pd.DataFrame:
+    def prepare_inputs(
+        self, neb_calc: NEBCalc, structures: list[dict[str, Any]], n_jobs: int | None
+    ) -> list[dict[str, Any] | None]:
         """
-        Runs the benchmark with ``calculator``.
-
-        Args:
-            calculator: ASE calculator or model name.
-            model_name: Label for predicted columns.
-            **kwargs: Forwarded to ``Benchmark.run``.
-
-        Returns:
-            DataFrame of ground-truth rows plus model predictions.
-        """
-        neb_calc = self.get_prop_calc(calculator, **self.kwargs)
-        inputs, endpoint_forces = self._relax_endpoints(neb_calc, kwargs.get("n_jobs", -1))
-        stored, self.structures = self.structures, inputs
-        try:
-            results_df = super().run(neb_calc.calculator, model_name, **kwargs)
-        finally:
-            self.structures = stored
-        max_force = np.maximum(results_df.pop(f"max_force_{model_name}"), endpoint_forces)
-        results_df.loc[~(max_force < neb_calc.fmax), f"E_m_{model_name}"] = np.nan
-        return results_df
-
-    def _relax_endpoints(
-        self, neb_calc: NEBCalc, n_jobs: int | None
-    ) -> tuple[list[dict[str, Any] | None], list[float]]:
-        """
-        Returns the ``NEBCalc`` input of each entry and the largest force component on its two relaxed endpoints.
+        Returns the ``NEBCalc`` input of each entry with the two endpoints relaxed, or None.
 
         Args:
             neb_calc: ``NEBCalc`` whose calculator and optimizer settings are used for the endpoints.
+            structures: Inputs of the entries to be calculated.
             n_jobs: ``joblib`` parallelism for the endpoint relaxations.
 
         Returns:
-            The images with the two endpoints relaxed, and the largest force component on these endpoints in eV/A, both
-            in benchmark order; None and NaN where an endpoint relaxation failed.
+            ``NEBCalc`` inputs in benchmark order.
         """
-        relaxer = RelaxCalc(
-            neb_calc.calculator,
-            optimizer=neb_calc.optimizer,
-            fmax=neb_calc.fmax,
-            max_steps=neb_calc.max_steps,
-            relax_cell=False,
-        )
-        paths = [[images[key] for key in sorted(images, key=_natural_key)] for images in self.structures]
+        relaxer = self._get_relaxer(neb_calc, relax_cell=False)
+        paths = [[images[key] for key in sorted(images, key=_natural_key)] for images in structures]
         endpoints = [image for path in paths for image in (path[0], path[-1])]
         relaxed = list(relaxer.calc_many(endpoints, n_jobs=n_jobs, allow_errors=True))
         inputs: list[dict[str, Any] | None] = []
-        endpoint_forces: list[float] = []
         for path, start, end in zip(paths, relaxed[::2], relaxed[1::2], strict=True):
-            if start is None or end is None:
+            if (
+                start is None
+                or end is None
+                or not max(np.abs(start["forces"]).max(), np.abs(end["forces"]).max()) < neb_calc.fmax
+            ):
                 inputs.append(None)
-                endpoint_forces.append(float("nan"))
                 continue
             images = [start["final_structure"], *path[1:-1], end["final_structure"]]
             inputs.append({f"image{i:02d}": image for i, image in enumerate(images)})
-            endpoint_forces.append(float(max(np.abs(start["forces"]).max(), np.abs(end["forces"]).max())))
-        return inputs, endpoint_forces
+        return inputs
+
+    def finalize_results(self, results: pd.DataFrame, prop_calc: NEBCalc, model_name: str) -> pd.DataFrame:
+        """
+        Returns the results with the barriers of unconverged bands set to NaN.
+
+        Args:
+            results: Ground-truth rows plus model predictions.
+            prop_calc: ``NEBCalc`` from ``get_prop_calc``.
+            model_name: Label of the predicted columns.
+
+        Returns:
+            ``results`` without ``max_force_{model_name}``.
+        """
+        if (column := f"max_force_{model_name}") in results:
+            results.loc[~(results.pop(column) < prop_calc.fmax), f"migration_barrier_{model_name}"] = np.nan
+        return results
 
 
 class DiffusionBenchmark(Benchmark):
@@ -1159,6 +1013,18 @@ class DiffusionBenchmark(Benchmark):
     """
 
     calc_input_keys = ("specie", "temperature")
+    prop_calc_class = DiffusionCalc
+    prop_calc_defaults: ClassVar[dict[str, Any]] = {
+        "specie": None,
+        "temperature": None,
+        "relax_structure": False,
+        "timestep": 1.0,
+        "steps": 110_000,
+        "loginterval": 10,
+        "equilibration_frames": 1000,
+        "seed": 42,
+        "set_zero_rotation": True,
+    }
 
     def __init__(
         self,
@@ -1184,53 +1050,35 @@ class DiffusionBenchmark(Benchmark):
             **kwargs,
         )
 
-    def get_prop_calc(self, calculator: str | Calculator, **kwargs: Any) -> DiffusionCalc:
+    def get_prediction(self, result: dict) -> dict[str, Any]:
         """
-        Returns the diffusion calculator used for the benchmark.
+        Returns the ionic conductivity.
 
         Args:
-            calculator: ASE calculator or model name.
-            **kwargs: Merged into ``DiffusionCalc`` (defaults ``specie=None``, ``temperature=None``,
-                ``relax_structure=False``, ``timestep=1.0``, ``steps=110_000``, ``loginterval=10``,
-                ``equilibration_frames=1000``, ``seed=42``, ``set_zero_rotation=True``).
+            result: ``DiffusionCalc`` output.
 
         Returns:
-            Configured ``DiffusionCalc``.
-        """
-        defaults: dict[str, Any] = {
-            "specie": None,
-            "temperature": None,
-            "relax_structure": False,
-            "timestep": 1.0,
-            "steps": 110_000,
-            "loginterval": 10,
-            "equilibration_frames": 1000,
-            "seed": 42,
-            "set_zero_rotation": True,
-        }
-        return DiffusionCalc(calculator, **(defaults | kwargs))
-
-    def process_result(self, result: dict | None, model_name: str) -> dict:
-        """
-        Extracts the ionic conductivity. If the result is None, it is NaN.
-
-        Args:
-            result: ``DiffusionCalc`` output or None.
-            model_name: Column suffix for predictions.
-
-        Returns:
-            ``ionic_conductivity_{model_name}`` in mS/cm.
+            ``ionic_conductivity`` in mS/cm.
         """
         # DiffusionAnalyzer clamps a non-positive slope to 1e-15 A^2/fs, i.e. a diffusivity of 1e-15 / 60 cm^2/s.
-        if result is None or result["diffusivity"] <= 1e-15 / 60:
-            return {f"ionic_conductivity_{model_name}": float("nan")}
-        return {f"ionic_conductivity_{model_name}": result["conductivity"]}
+        if result["diffusivity"] <= 1e-15 / 60:
+            return {"ionic_conductivity": float("nan")}
+        return {"ionic_conductivity": result["conductivity"]}
 
 
 class QHABenchmark(Benchmark):
     """QHA benchmark: compares the thermal expansion coefficient and the bulk modulus at 300 K to reference data."""
 
     calc_input_keys = ("scale_factors", "supercell_matrix", "mesh")
+    prop_calc_class = QHACalc
+    prop_calc_defaults: ClassVar[dict[str, Any]] = {
+        "scale_factors": None,
+        "allow_shape_change": False,
+        "relax_structure": False,
+        "store_ha_phonon": False,
+        "relax_calc_kwargs": {"fix_symmetry": True, "symprec": 1e-5},
+        "phonon_calc_kwargs": {"atom_disp": 0.01, "supercell_matrix": None, "mesh": None},
+    }
 
     def __init__(
         self,
@@ -1259,52 +1107,22 @@ class QHABenchmark(Benchmark):
             **kwargs,
         )
 
-    def get_prop_calc(self, calculator: str | Calculator, **kwargs: Any) -> QHACalc:
+    def get_prediction(self, result: dict) -> dict[str, Any]:
         """
-        Returns the QHA calculator used for the benchmark.
+        Returns each benchmark property at 300 K, the thermal expansion coefficient in 1e-6/K.
 
         Args:
-            calculator: ASE calculator or model name.
-            **kwargs: Merged into ``QHACalc`` (defaults ``scale_factors=None``, ``allow_shape_change=False``,
-                ``relax_structure=False``, ``store_ha_phonon=False``, ``relax_calc_kwargs={"fix_symmetry": True,
-                "symprec": 1e-5}``, ``phonon_calc_kwargs={"atom_disp": 0.01, "supercell_matrix": None,
-                "mesh": None}``). ``relax_calc_kwargs`` and ``phonon_calc_kwargs`` are merged into their defaults.
+            result: ``QHACalc`` output.
 
         Returns:
-            Configured ``QHACalc``.
+            Benchmark properties.
         """
-        defaults: dict[str, Any] = {
-            "scale_factors": None,
-            "allow_shape_change": False,
-            "relax_structure": False,
-            "store_ha_phonon": False,
-            "relax_calc_kwargs": {"fix_symmetry": True, "symprec": 1e-5},
-            "phonon_calc_kwargs": {"atom_disp": 0.01, "supercell_matrix": None, "mesh": None},
+        values = {
+            "thermal_expansion_coefficient": result["thermal_expansion_coefficients"] * 1e6,
+            "bulk_modulus": result["bulk_modulus_P"],
+            "gruneisen_parameter": result["gruneisen_parameters"],
         }
-        for key in ("relax_calc_kwargs", "phonon_calc_kwargs"):
-            kwargs[key] = defaults[key] | kwargs.get(key, {})
-        return QHACalc(calculator, **(defaults | kwargs))
-
-    def process_result(self, result: dict | None, model_name: str) -> dict:
-        """
-        Returns each benchmark property at 300 K, the thermal expansion coefficient in 1e-6/K, or NaN for each if the
-        result is None.
-
-        Args:
-            result: ``QHACalc`` output or None.
-            model_name: Column suffix for predictions.
-
-        Returns:
-            ``{property}_{model_name}`` for each benchmark property.
-        """
-        if result is not None:
-            values = {
-                "thermal_expansion_coefficient": result["thermal_expansion_coefficients"] * 1e6,
-                "bulk_modulus": result["bulk_modulus_P"],
-                "gruneisen_parameter": result["gruneisen_parameters"],
-            }
-            result = {p: float(np.interp(300, result["temperatures"], v)) for p, v in values.items()}
-        return super().process_result(result, model_name)
+        return {p: float(np.interp(300, result["temperatures"], values[p])) for p in self.properties}
 
     def prepare_inputs(
         self, qha_calc: QHACalc, structures: list[dict[str, Any]], n_jobs: int | None
@@ -1320,12 +1138,9 @@ class QHABenchmark(Benchmark):
         Returns:
             ``QHACalc`` inputs in benchmark order, None where the relaxation failed.
         """
-        relaxer = RelaxCalc(
-            qha_calc.calculator,
-            **{"fmax": qha_calc.fmax, "optimizer": qha_calc.optimizer, "max_steps": qha_calc.max_steps}
-            | (qha_calc.relax_calc_kwargs or {}),
+        relaxed = self._get_relaxer(qha_calc).calc_many(
+            [s["structure"] for s in structures], n_jobs=n_jobs, allow_errors=True
         )
-        relaxed = relaxer.calc_many([s["structure"] for s in structures], n_jobs=n_jobs, allow_errors=True)
         return [
             None if result is None else structure | {"structure": result["final_structure"]}
             for structure, result in zip(structures, relaxed, strict=True)
@@ -1336,6 +1151,18 @@ class KappaBenchmark(Benchmark):
     """Thermal conductivity benchmark: compares lattice thermal conductivities at 300 K to reference data."""
 
     calc_input_keys = ("fc2_supercell", "fc3_supercell", "mesh_numbers")
+    prop_calc_class = Phonon3Calc
+    prop_calc_defaults: ClassVar[dict[str, Any]] = {
+        "fc2_supercell": None,
+        "fc3_supercell": None,
+        "mesh_numbers": None,
+        "fmax": 0.05,
+        "relax_calc_kwargs": {"max_steps": 5000},
+        "t_min": 300,
+        "t_max": 300,
+        "disp_kwargs": {"distance": 0.03},
+        "thermal_conductivity_kwargs": {"is_isotope": True, "transport_type": "SMM19"},
+    }
 
     def __init__(
         self,
@@ -1361,36 +1188,16 @@ class KappaBenchmark(Benchmark):
             **kwargs,
         )
 
-    def get_prop_calc(self, calculator: str | Calculator, **kwargs: Any) -> Phonon3Calc:
-        """
-        Returns the thermal conductivity calculator used for the benchmark.
-
-        Args:
-            calculator: ASE calculator or model name.
-            **kwargs: Merged into ``Phonon3Calc`` (defaults ``fmax=0.05``, ``relax_calc_kwargs={"max_steps": 5000}``,
-                ``t_min=300``, ``t_max=300``, ``disp_kwargs={"distance": 0.03}``,
-                ``thermal_conductivity_kwargs={"is_isotope": True, "transport_type": "SMM19"}``, and None for
-                ``fc2_supercell``, ``fc3_supercell`` and ``mesh_numbers``).
-
-        Returns:
-            Configured ``Phonon3Calc``.
-        """
-        defaults: dict[str, Any] = {
-            "fc2_supercell": None,
-            "fc3_supercell": None,
-            "mesh_numbers": None,
-            "fmax": 0.05,
-            "relax_calc_kwargs": {"max_steps": 5000},
-            "t_min": 300,
-            "t_max": 300,
-            "disp_kwargs": {"distance": 0.03},
-            "thermal_conductivity_kwargs": {"is_isotope": True, "transport_type": "SMM19"},
-        }
-        return Phonon3Calc(calculator, **(defaults | kwargs))
-
 
 class AdsorptionBenchmark(Benchmark):
     """Adsorption benchmark: compares adsorption energies to reference data."""
+
+    prop_calc_class = AdsorptionCalc
+    prop_calc_defaults: ClassVar[dict[str, Any]] = {
+        "relax_adslab": False,
+        "relax_slab": False,
+        "relax_adsorbate": False,
+    }
 
     def __init__(
         self,
@@ -1410,21 +1217,6 @@ class AdsorptionBenchmark(Benchmark):
         kwargs.setdefault("property_rename_map", {"adsorption_energy": "E_ads"})
         super().__init__(benchmark_name, index_name=index_name, **kwargs)
 
-    def get_prop_calc(self, calculator: str | Calculator, **kwargs: Any) -> AdsorptionCalc:
-        """
-        Returns the adsorption calculator used for the benchmark.
-
-        Args:
-            calculator: ASE calculator or model name.
-            **kwargs: Merged into ``AdsorptionCalc`` (defaults ``relax_adslab=False``, ``relax_slab=False``,
-                ``relax_adsorbate=False``).
-
-        Returns:
-            Configured ``AdsorptionCalc``.
-        """
-        defaults: dict[str, Any] = {"relax_adslab": False, "relax_slab": False, "relax_adsorbate": False}
-        return AdsorptionCalc(calculator, **(defaults | kwargs))
-
     def prepare_inputs(
         self, adsorption_calc: AdsorptionCalc, structures: list[dict[str, Any]], n_jobs: int | None
     ) -> list[dict[str, Any] | None]:
@@ -1440,28 +1232,14 @@ class AdsorptionBenchmark(Benchmark):
         Returns:
             ``AdsorptionCalc`` inputs in benchmark order, None where a gas-phase reference failed.
         """
-        molecules: list[Structure] = []
-        for structure in structures:
-            for molecule, _ in structure["gas_references"]:
-                if molecule not in molecules:
-                    molecules.append(molecule)
-        relaxer = RelaxCalc(
-            adsorption_calc.calculator,
-            **{
-                "fmax": adsorption_calc.fmax,
-                "optimizer": adsorption_calc.optimizer,
-                "max_steps": adsorption_calc.max_steps,
-                "relax_cell": False,
-                "relax_atoms": adsorption_calc.relax_adsorbate,
-            }
-            | (adsorption_calc.relax_calc_kwargs or {}),
+        relaxer = self._get_relaxer(adsorption_calc, relax_cell=False, relax_atoms=adsorption_calc.relax_adsorbate)
+        molecules = [molecule for s in structures for molecule, _ in s["gas_references"]]
+        energies = iter(
+            [None if r is None else r["energy"] for _, r in self._calc_distinct(relaxer, molecules, n_jobs)]
         )
-        energies = [
-            None if r is None else r["energy"] for r in relaxer.calc_many(molecules, n_jobs=n_jobs, allow_errors=True)
-        ]
         inputs: list[dict[str, Any] | None] = []
         for structure in structures:
-            references = [(energies[molecules.index(molecule)], c) for molecule, c in structure["gas_references"]]
+            references = [(next(energies), c) for _, c in structure["gas_references"]]
             if any(energy is None for energy, _ in references):
                 inputs.append(None)
                 continue

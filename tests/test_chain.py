@@ -6,12 +6,12 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
+from ase.calculators.emt import EMT
 from ase.filters import ExpCellFilter
 
 from matcalc import ChainedCalc, ElasticityCalc, EnergeticsCalc, PropCalc, RelaxCalc
 
 if TYPE_CHECKING:
-    from matgl.ext.ase import PESCalculator
     from pymatgen.core import Structure
 
 
@@ -23,11 +23,12 @@ def test_chain_calc(
 
     relax_calc = RelaxCalc(
         potential,
+        fmax=0.1,
         optimizer="FIRE",
         relax_atoms=True,
         relax_cell=True,
     )
-    energetics_calc = EnergeticsCalc(potential, relax_structure=False)
+    energetics_calc = EnergeticsCalc(potential, use_gs_reference=True, relax_structure=False)
     elast_calc = ElasticityCalc(
         potential,
         fmax=0.1,
@@ -83,10 +84,11 @@ def test_chain_calc_many_allow_errors() -> None:
         list(chain.calc_many([{"structure": "bad"}]))
 
 
-def test_chain_calc_many_parallel(Si: Structure, matpes_calculator: PESCalculator) -> None:
+@pytest.mark.ase_only(reason="uses ASE's EMT calculator, which has no LAMMPS representation")
+def test_chain_calc_many_parallel(Cu: Structure) -> None:
     """Multi-step chains used to deadlock in calc_many with n_jobs > 1."""
-    chain = ChainedCalc([RelaxCalc(matpes_calculator, relax_atoms=False, relax_cell=False) for _ in range(3)])
-    structures = [Si] * 32
+    chain = ChainedCalc([RelaxCalc(EMT(), relax_atoms=False, relax_cell=False) for _ in range(3)])
+    structures = [Cu] * 32
     serial = list(chain.calc_many(structures))
     parallel = list(chain.calc_many(structures, n_jobs=2))
     assert len(parallel) == len(structures)

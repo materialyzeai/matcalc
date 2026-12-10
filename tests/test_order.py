@@ -182,6 +182,8 @@ def test_order_calc_reuses_energies(
 
 def test_order_calc_relax_structure(disordered_CuAu: Structure, matpes_calculator: PESCalculator) -> None:
     """relax_structure=True relaxes the best ordering before returning."""
-    result = OrderCalc(matpes_calculator, nsteps=5, seed=42, relax_structure=True).calc(disordered_CuAu)
+    result = OrderCalc(
+        matpes_calculator, nsteps=5, seed=42, relax_structure=True, relax_calc_kwargs={"fmax": 0.1}
+    ).calc(disordered_CuAu)
     assert result["final_structure"].is_ordered
     assert result.get("is_converged") is True

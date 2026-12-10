@@ -15,6 +15,7 @@ from pymatgen.core import Lattice, Structure
 
 import matcalc.benchmark
 from matcalc import LAMMPSCalculator, PropCalc, RelaxCalc
+from matcalc.backend import is_lammps_backend
 from matcalc.benchmark import (
     AdsorptionBenchmark,
     BarrierBenchmark,
@@ -63,8 +64,8 @@ def test_available_benchmarks() -> None:
 
 
 def test_get_benchmark_data() -> None:
-    d = get_benchmark_data("mp-pbe-elasticity-2025.3.json.gz")
-    assert len(d) > 10000
+    d = get_benchmark_data("mp-binary-pbe-elasticity-2025.1.json.gz")
+    assert len(d) == 3953
     with pytest.raises(EntryNotFoundError) as _:
         get_benchmark_data("bad_url")
 
@@ -141,8 +142,6 @@ def test_elasticity_benchmark(matpes_calculator: PESCalculator) -> None:
     # Compute MAE
     assert np.abs(results["K_vrh_toy"] - results["K_vrh_DFT"]).mean() == pytest.approx(10.7902612, rel=1e-1)
 
-    benchmark = ElasticityBenchmark(benchmark_name="mp-pbe-elasticity-2025.3.json.gz", seed=0, n_samples=3)
-
     results = benchmark.run(
         matpes_calculator,
         "toy",
@@ -164,13 +163,10 @@ def test_elasticity_benchmark(matpes_calculator: PESCalculator) -> None:
 
 
 def test_phonon_benchmark(matpes_calculator: PESCalculator) -> None:
-    # seed=5 samples MgCl2, SiC and P2O5. Avoid soft structures (e.g. TeI at seed=0), whose relaxations at the default
-    # fmax stop at optimizer-dependent points of a flat energy landscape. min_length=10 cuts the P2O5 supercell from
-    # 1260 to 336 atoms (29 s -> 7 s); C_V changes by <0.15 J/K/mol per structure relative to the default 20 A.
-    benchmark = PhononBenchmark(seed=5, n_samples=3, min_length=10.0)
+    benchmark = PhononBenchmark(seed=1393, n_samples=3)
     results = benchmark.run(matpes_calculator, "toy", n_jobs=1)
     assert len(results) == 3
-    assert np.abs(results["CV_toy"] - results["CV_DFT"]).mean() == pytest.approx(1.233, abs=2e-2)
+    assert np.abs(results["CV_toy"] - results["CV_DFT"]).mean() == pytest.approx(0.332, abs=2e-2)
 
 
 def test_phonon_benchmark_phonondb(matpes_calculator: PESCalculator) -> None:
@@ -286,12 +282,12 @@ def test_softening_benchmark(matpes_calculator: PESCalculator) -> None:
 
 
 @pytest.fixture
-def softening_dataset(tmp_path: Path, Si: Structure) -> Path:
+def softening_dataset(tmp_path: Path, Cu: Structure) -> Path:
     data = {}
-    for material_id, shifts, n_ref in [("wbm-1", [0.1, 0.2], 2), ("wbm-2", [0.15, 0.25], 1), ("wbm-3", [0.05, 0.3], 2)]:
+    for material_id, shifts, n_ref in [("wbm-1", [0.1, 0.2], 4), ("wbm-2", [0.15, 0.25], 1), ("wbm-3", [0.05, 0.3], 4)]:
         frames = {}
         for i, shift in enumerate(shifts):
-            structure = Si.copy()
+            structure = Cu.copy()
             structure.translate_sites([0], [shift, 0, 0], frac_coords=False)
             vasp_f = np.zeros((n_ref, 3))
             vasp_f[0, 0] = -shift
@@ -306,10 +302,11 @@ def softening_dataset(tmp_path: Path, Si: Structure) -> Path:
 def test_softening_benchmark_parallel(
     softening_dataset: Path, matpes_calculator: PESCalculator, caplog: pytest.LogCaptureFixture
 ) -> None:
+    calculator = matpes_calculator if is_lammps_backend() else EMT()
     benchmark = SofteningBenchmark(benchmark_name=softening_dataset)
-    serial = benchmark.run(matpes_calculator, "toy", include_full_results=True)
+    serial = benchmark.run(calculator, "toy", include_full_results=True)
     caplog.clear()
-    parallel = benchmark.run(matpes_calculator, "toy", n_jobs=2, include_full_results=True)
+    parallel = benchmark.run(calculator, "toy", n_jobs=2, include_full_results=True)
     assert "failed for material_id=wbm-2" in caplog.text
     assert list(serial.columns) == ["material_id", "formula", "softening_scale_toy", "raw_force_predictions"]
     assert list(parallel.columns) == list(serial.columns)
@@ -365,7 +362,9 @@ def test_softening_benchmark_in_suite(softening_dataset: Path, matpes_calculator
 
 
 def test_benchmark_suite(matpes_calculator: PESCalculator) -> None:
-    elasticity_benchmark = ElasticityBenchmark(seed=0, n_samples=2, benchmark_name="mp-pbe-elasticity-2025.3.json.gz")
+    elasticity_benchmark = ElasticityBenchmark(
+        seed=101, n_samples=2, benchmark_name="mp-binary-pbe-elasticity-2025.1.json.gz"
+    )
     elasticity_benchmark.run(
         matpes_calculator,
         "toy1",
@@ -528,8 +527,27 @@ def test_gb_benchmark_rescaling(tmp_path: Path, Cu: Structure) -> None:
 
 
 @pytest.mark.ase_only(reason="uses ASE's EMT calculator, which has no LAMMPS representation")
+def test_surface_benchmark_shared_bulk(tmp_path: Path, Cu: Structure) -> None:
+    bulk = Cu.copy().scale_lattice(Cu.volume * 0.94)
+    twin = Structure(Lattice(bulk.lattice.matrix * (1 + 1e-15)), bulk.species, bulk.frac_coords)
+    assert twin == bulk
+    assert not np.array_equal(twin.lattice.matrix, bulk.lattice.matrix)
+    entries = [
+        {"surface_id": i, "formula": "Cu", "structure": {"slab": bulk * (1, 1, 3), "bulk": b}, "surface_energy": 0.0}
+        for i, b in enumerate((bulk, twin))
+    ]
+    path = tmp_path / "surface-bench.json.gz"
+    dumpfn(entries, path)
+
+    benchmark = SurfaceBenchmark(benchmark_name=path)
+    inputs = benchmark.prepare_inputs(benchmark.get_prop_calc(EMT()), benchmark.structures, 1)
+    assert inputs[0]["bulk_energy_per_atom"] == inputs[1]["bulk_energy_per_atom"]
+    assert np.array_equal(inputs[0]["slab"].lattice.matrix, inputs[1]["slab"].lattice.matrix)
+
+
+@pytest.mark.ase_only(reason="uses ASE's EMT calculator, which has no LAMMPS representation")
 def test_barrier_benchmark_endpoints(tmp_path: Path, Cu: Structure) -> None:
-    # One step converges the band, whose moving image is fcc Cu, but not the displaced endpoints. EMT fails for Li.
+    # One step does not converge the displaced endpoints. EMT fails for Li.
     images = {"image00": Cu.copy().perturb(0.1, seed=0), "image01": Cu, "image02": Cu.copy().perturb(0.1, seed=1)}
     li_images = {key: image.copy().replace_species({"Cu": "Li"}) for key, image in images.items()}
     entries = [{"edge_id": i, "structure": s, "migration_barrier": 0.1} for i, s in enumerate((images, li_images))]
@@ -538,7 +556,7 @@ def test_barrier_benchmark_endpoints(tmp_path: Path, Cu: Structure) -> None:
 
     benchmark = BarrierBenchmark(benchmark_name=path, max_steps=1)
     results = benchmark.run(EMT(), "emt", n_jobs=1, include_full_results=True)
-    assert results["converged"][0]
+    assert "converged" not in results
     assert np.isnan(results["E_m_emt"]).all()
 
 

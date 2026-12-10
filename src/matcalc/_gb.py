@@ -45,7 +45,7 @@ class GBCalc(PropCalc):
         relax_bulk: bool = True,
         relax_gb: bool = True,
         fmax: float = 0.1,
-        optimizer: str | Optimizer = "FIRE",
+        optimizer: str | Optimizer = "BFGS",
         max_steps: int = 500,
         relax_calc_kwargs: dict | None = None,
     ) -> None:
@@ -55,7 +55,7 @@ class GBCalc(PropCalc):
             relax_bulk: Whether to relax the bulk structure before GB generation. Default True.
             relax_gb: Whether to relax the GB structures after generation. Default True.
             fmax: Force tolerance (eV/Å) for relaxations. Default 0.1.
-            optimizer: ASE optimizer or name for relaxations. Default "FIRE".
+            optimizer: ASE optimizer or name for relaxations. Default "BFGS".
             max_steps: Max optimization steps. Default 500.
             relax_calc_kwargs: Additional keyword arguments for relaxation calculations. Defaults to None.
         """

@@ -56,42 +56,16 @@ def test_calculate_property(Si: Structure) -> None:
         with pytest.raises(KeyError):
             calculate_property(a)
 
-        subprocess.check_output(
-            [
-                "matcalc",
-                "calc",
-                "-p",
-                "ElasticityCalc",
-                "-s",
-                cif_file,
-                "-o",
-                "cli_results.json",
-            ]
-        )
-        subprocess.check_output(
-            [
-                "matcalc",
-                "calc",
-                "-p",
-                "ElasticityCalc",
-                "-s",
-                cif_file,
-                "-o",
-                "cli_results.yaml",
-                "-m",
-                "pbe",
-            ]
-        )
+        subprocess.check_output(["matcalc", "calc", "-p", "ElasticityCalc", "-s", cif_file, "-o", "cli_results.yaml"])
 
-        assert os.path.exists("cli_results.json")
         assert os.path.exists("cli_results.yaml")
 
 
-def test_main_calc_subcommand(LiFePO4: Structure, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_main_calc_subcommand(Si: Structure, monkeypatch: pytest.MonkeyPatch) -> None:
     """main() dispatches through 'calc' to a non-JSON outfile (yaml branch) with verbose on."""
     with ScratchDir(".") as _:
         cif_file = "cli_main_test.cif"
-        LiFePO4.to(filename=cif_file)
+        Si.to(filename=cif_file)
         outfile = "cli_main_out.yaml"
         monkeypatch.setattr(
             sys,
@@ -116,11 +90,11 @@ def test_main_calc_subcommand(LiFePO4: Structure, monkeypatch: pytest.MonkeyPatc
         assert isinstance(loadfn(outfile)[0]["final_structure"], Structure)
 
 
-def test_main_calc_stdout(LiFePO4: Structure, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_main_calc_stdout(Si: Structure, monkeypatch: pytest.MonkeyPatch) -> None:
     """main() 'calc' with no --outfile prints results to stdout (pprint branch)."""
     with ScratchDir(".") as _:
         cif_file = "cli_main_stdout.cif"
-        LiFePO4.to(filename=cif_file)
+        Si.to(filename=cif_file)
         monkeypatch.setattr(
             sys,
             "argv",

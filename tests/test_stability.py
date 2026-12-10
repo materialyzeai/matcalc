@@ -66,6 +66,11 @@ def test_energetics_perturb_seed(Li2O: Structure, matpes_calculator: PESCalculat
     assert np.allclose(final_structure.cart_coords, expected.cart_coords, atol=1e-6)
 
 
+def test_energetics_max_steps(Li2O: Structure, matpes_calculator: PESCalculator) -> None:
+    with pytest.raises(RuntimeError, match="did not converge within 1 steps"):
+        EnergeticsCalc(matpes_calculator, perturb_distance=0.1, perturb_seed=0, max_steps=1).calc(Li2O)
+
+
 def test_energetics_calc_element_atoms(
     Si_atoms: Atoms,
     matpes_calculator: PESCalculator,

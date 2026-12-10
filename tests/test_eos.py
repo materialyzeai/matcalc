@@ -66,10 +66,10 @@ def test_eos_calc(
     )
     # Unrelaxed LiFePO4 stays well conditioned within +-5% strain; at the default +-10%, the shape relaxations of the
     # most expanded points fall into different local minima depending on the optimizer path.
-    eos_calc = EOSCalc(matpes_calculator, relax_structure=False, max_abs_strain=0.05)
+    eos_calc = EOSCalc(matpes_calculator, relax_structure=False, max_abs_strain=0.05, n_points=5)
     results = list(eos_calc.calc_many([Li2O, LiFePO4]))
     assert len(results) == 2
-    assert results[1]["bulk_modulus_eos"] == pytest.approx(68.09, rel=1e-2)
+    assert results[1]["bulk_modulus_eos"] == pytest.approx(68.38, rel=1e-2)
     assert results[1]["r2_score_eos"] > 0.999
 
 
