@@ -58,7 +58,7 @@ class RelaxCalc(PropCalc):
         max_steps: int = 500,
         traj_file: str | None = None,
         interval: int = 1,
-        fmax: float = 0.1,
+        fmax: float = 1e-3,
         relax_atoms: bool = True,
         relax_cell: bool = True,
         cell_filter: Filter = FrechetCellFilter,  # type: ignore[assignment]

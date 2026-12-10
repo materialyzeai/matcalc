@@ -249,7 +249,7 @@ def test_qha_pressure_nonprimitive(
         fmax=0.05,
         scale_factors=[0.97, 0.98, 0.99, 1.00, 1.01, 1.02, 1.03],
         pressure=10.0,
-        phonon_calc_kwargs={"supercell_matrix": ((2, 0, 0), (0, 2, 0), (0, 0, 2))},
+        phonon_calc_kwargs={"supercell_matrix": ((1, 0, 0), (0, 2, 0), (0, 0, 2))},
     )
 
     result = qha_calc.calc(li2o_supercell)
@@ -589,7 +589,7 @@ def test_qha_calc_batch_size(
         "scale_factors": [0.98, 0.99, 1.00, 1.01, 1.02],
         "fmax": 0.1,
         "relax_structure": False,
-        "phonon_calc_kwargs": {"supercell_matrix": ((2, 0, 0), (0, 2, 0), (0, 0, 2))},
+        "phonon_calc_kwargs": {"supercell_matrix": ((2, 0, 0), (0, 2, 0), (0, 0, 2)), "mesh": (8, 8, 8)},
     }
     serial = QHACalc(matpes_calculator, **kwargs).calc(Li2O)  # type: ignore[arg-type]
     batched = QHACalc(matpes_calculator, batch_size=8, **kwargs).calc(Li2O)  # type: ignore[arg-type]

@@ -121,7 +121,7 @@ def test_chemical_potential_limits(
     limits = calc.calc_chemical_potential_limits(Li2O, phase_diagram(-6.57))
 
     # Independent protocol: relaxed conventional bulk and lowest-energy relaxed elemental references.
-    relaxer = RelaxCalc(matpes_calculator, max_steps=50, optimizer="BFGS")
+    relaxer = RelaxCalc(matpes_calculator, fmax=0.1, max_steps=50, optimizer="BFGS")
     bulk = Li2O.to_conventional()
     bulk.remove_oxidation_states()
     bulk = relaxer.calc(bulk)

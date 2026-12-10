@@ -28,7 +28,7 @@ def test_gb_calc(Si: Structure, matpes_calculator: PESCalculator) -> None:
         Si,
         sigma=3,
         rotation_axis=(1, 1, 1),
-        gb_plane=(1, 1, 2),
+        gb_plane=(1, -1, 0),
         rotation_angle=60.0,
         expand_times=1,
     )

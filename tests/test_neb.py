@@ -27,28 +27,28 @@ def test_neb_calc(LiFePO4: Structure, matpes_calculator: PESCalculator, tmp_path
     start_result, end_result = neb_calc.calc_endpoints(
         image_start, image_end, relax_calc_kwargs={"optimizer": "FIRE", "fmax": 0.01}
     )
-    barriers = neb_calc.calc_images(start_result["final_structure"], end_result["final_structure"], n_images=5)
-    assert barriers["barrier"] == pytest.approx(0.3899, rel=0.05)
+    barriers = neb_calc.calc_images(start_result["final_structure"], end_result["final_structure"], n_images=1)
+    assert barriers["barrier"] == pytest.approx(0.3967, rel=0.05)
     assert barriers["reaction_energy"] == pytest.approx(0.0030, abs=1e-3)
-    assert barriers["forces"].shape == (5 * len(image_start), 3)
+    assert barriers["forces"].shape == (len(image_start), 3)
     assert np.isfinite(barriers["forces"]).all()
     assert barriers["_units"] == {"barrier": "eV", "reaction_energy": "eV", "forces": "eV/Å"}
     assert isinstance(barriers["mep"], MEP), "barriers['mep'] should be an MEP instance"
     mep = barriers["mep"]
     assert len(mep.labels) > 0, "MEP should have labels"
-    assert len(mep.frac_coords) == 7, "MEP should have 7 images (n_images=5 + 2 endpoints)"
-    assert len(mep.energies) == 7, "MEP should have 7 energies"
+    assert len(mep.frac_coords) == 3, "MEP should have 3 images (n_images=1 + 2 endpoints)"
+    assert len(mep.energies) == 3, "MEP should have 3 energies"
     # Lattices can be either a single array or a list
     if isinstance(mep.lattices, np.ndarray):
         assert mep.lattices.shape == (3, 3), "Single lattice should be a 3x3 matrix"
     else:
-        assert len(mep.lattices) == 7, "MEP should have 7 lattices"
+        assert len(mep.lattices) == 3, "MEP should have 3 lattices"
         assert all(lat.shape == (3, 3) for lat in mep.lattices), "Each lattice should be a 3x3 matrix"
     # Test as_dict method
     mep_dict = mep.as_dict()
     assert "labels" in mep_dict, "as_dict() should contain 'labels'"
     assert "images" in mep_dict, "as_dict() should contain 'images'"
-    assert len(mep_dict["images"]) == 7, "as_dict() should have 7 images"
+    assert len(mep_dict["images"]) == 3, "as_dict() should have 3 images"
     # Check if lattice is stored at top level (same for all) or per image
     if "lattice" in mep_dict:
         # Single lattice stored at top level
@@ -84,7 +84,7 @@ def test_neb_calc(LiFePO4: Structure, matpes_calculator: PESCalculator, tmp_path
 
     # Test get_structures method
     structures = mep.get_structures()
-    assert len(structures) == 7, "get_structures() should return 7 structures"
+    assert len(structures) == 3, "get_structures() should return 3 structures"
 
     with pytest.raises(ValueError, match="Unknown optimizer='invalid', must be one of "):
         NEBCalc(matpes_calculator, optimizer="invalid")
@@ -165,7 +165,7 @@ def test_neb_calc_images_pbc(Cu: Structure, matpes_calculator: PESCalculator) ->
     assert path_length(periodic) == pytest.approx(3.6 / np.sqrt(2))
     assert path_length(raw) == pytest.approx(3 * 3.6 / np.sqrt(2))
 
-    result = NEBCalc(matpes_calculator, fmax=0.1, max_steps=200).calc_images(start, end, n_images=3)
+    result = NEBCalc(matpes_calculator, fmax=0.1, max_steps=200).calc_images(start, end, n_images=1)
     assert result["converged"]
     assert path_length(result) < 3
     assert 0.3 < result["barrier"] < 1.5

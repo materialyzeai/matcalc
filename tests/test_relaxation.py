@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 def test_bad_input(Li2O: Structure, matpes_calculator: PESCalculator) -> None:
     relax_calc = RelaxCalc(
         matpes_calculator,
+        fmax=0.1,
         optimizer="FIRE",
         relax_atoms=True,
         relax_cell=True,
@@ -134,6 +135,7 @@ def test_relax_calc_relax_atoms(
     relax_calc = RelaxCalc(
         matpes_calculator,
         traj_file=f"{tmp_path}/li2o_relax_atoms.txt",
+        fmax=0.1,
         optimizer="FIRE",
         relax_atoms=True,
         relax_cell=False,
@@ -191,6 +193,7 @@ def test_relax_calc_relax_cell_variants(
     relax_calc = RelaxCalc(
         matpes_calculator,
         traj_file=f"{tmp_path}/li2o_relax_cell.txt",
+        fmax=0.1,
         optimizer="FIRE",
         relax_atoms=True,
         relax_cell=True,
@@ -239,6 +242,7 @@ def test_relax_calc_perturb_distance(
     relax_calc = RelaxCalc(
         matpes_calculator,
         traj_file=f"{tmp_path}/li2o_relax_perturbed.txt",
+        fmax=0.1,
         optimizer="FIRE",
         relax_atoms=True,
         relax_cell=True,
@@ -429,6 +433,7 @@ def test_relax_calc_many(
 ) -> None:
     relax_calc = RelaxCalc(
         matpes_calculator,
+        fmax=0.1,
         optimizer="FIRE",
         relax_atoms=True,
         relax_cell=True,

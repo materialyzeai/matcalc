@@ -77,6 +77,7 @@ class EnergeticsCalc(PropCalc):
         elemental_refs: Literal["MP-PBE", "MP-r2SCAN", "MatPES-PBE", "MatPES-r2SCAN"] | dict | None = None,
         fmax: float = 0.1,
         optimizer: str = "FIRE",
+        max_steps: int = 500,
         perturb_distance: float | None = None,
         perturb_seed: int | None = None,
         use_gs_reference: bool = False,
@@ -97,6 +98,7 @@ class EnergeticsCalc(PropCalc):
                 keep that behavior.
             fmax: Force convergence tolerance (eV/Å) for relaxation.
             optimizer: ASE optimizer name for relaxation.
+            max_steps: Max optimization steps. Default 500.
             perturb_distance: Random displacement (Å) before relaxation, or None.
             perturb_seed: Seed of the random displacements, or None.
             use_gs_reference: Use tabulated ground-state energies from references when True.
@@ -106,6 +108,7 @@ class EnergeticsCalc(PropCalc):
         self.calculator = calculator  # type: ignore[assignment]
         self.fmax = fmax
         self.optimizer = optimizer
+        self.max_steps = max_steps
         self.perturb_distance = perturb_distance
         self.perturb_seed = perturb_seed
         if elemental_refs is None:
@@ -141,12 +144,13 @@ class EnergeticsCalc(PropCalc):
             id(self.elemental_refs),
             self.fmax,
             str(self.optimizer),
+            self.max_steps,
             repr(self.relax_calc_kwargs),
         )
         if key in self._ref_energy_cache:
             return self._ref_energy_cache[key]
 
-        relaxer = self._relaxer(fmax=self.fmax, optimizer=self.optimizer)
+        relaxer = self._relaxer(fmax=self.fmax, optimizer=self.optimizer, max_steps=self.max_steps)
         # References are always relaxed from their tabulated geometry, without perturbation.
         relaxer.perturb_distance = None
         structure = self.elemental_refs[symbol]["structure"]
@@ -179,6 +183,7 @@ class EnergeticsCalc(PropCalc):
             result,
             fmax=self.fmax,
             optimizer=self.optimizer,
+            max_steps=self.max_steps,
             perturb_distance=self.perturb_distance,
             perturb_seed=self.perturb_seed,
         )

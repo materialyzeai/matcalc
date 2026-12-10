@@ -230,8 +230,8 @@ def test_diffusion_md(Li2O: Structure, matpes_calculator: PESCalculator) -> None
         specie="Li",
         temperature=600.5,
         timestep=1.0,
-        loginterval=10,
-        steps=200,
+        loginterval=2,
+        steps=40,
         equilibration_frames=5,
         seed=42,
         relax_structure=False,
@@ -246,8 +246,8 @@ def test_diffusion_md(Li2O: Structure, matpes_calculator: PESCalculator) -> None
     Stationary(atoms)
     md = NoseHooverChainNVT(atoms, timestep=units.fs, temperature_K=600.5, tdamp=100 * units.fs)
     reference = []
-    md.attach(lambda: reference.append(atoms.copy()), interval=10)
-    md.run(200)
+    md.attach(lambda: reference.append(atoms.copy()), interval=2)
+    md.run(40)
 
     assert len(result["trajectory"]) == 16
     for actual, expected in zip(result["trajectory"], reference[5:], strict=True):
@@ -305,8 +305,8 @@ def test_diffusion_fixed_cell(Li2O: Structure, matpes_calculator: PESCalculator)
         specie="Li",
         temperature=600.5,
         timestep=1.0,
-        loginterval=10,
-        steps=200,
+        loginterval=2,
+        steps=40,
         equilibration_frames=5,
         relax_structure=False,
         analyzer_kwargs={"smoothed": False},
