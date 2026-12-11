@@ -161,6 +161,16 @@ def test_elasticity_benchmark(matpes_calculator: PESCalculator) -> None:
 
     os.remove(chkpt_file)
 
+    expt = ElasticityBenchmark(
+        benchmark_name="toher2017-expt-elasticity-2025.6.json.gz",
+        properties=("bulk_modulus", "shear_modulus"),
+        suffix_ground_truth="expt",
+    )
+    assert expt.process_result({"bulk_modulus_vrh": 1.0, "shear_modulus_vrh": 2.0}, "toy") == {
+        "bulk_modulus_vrh_toy": 1.0,
+        "shear_modulus_vrh_toy": 2.0,
+    }
+
 
 def test_phonon_benchmark(matpes_calculator: PESCalculator) -> None:
     benchmark = PhononBenchmark(seed=1393, n_samples=3)

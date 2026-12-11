@@ -657,6 +657,22 @@ class ElasticityBenchmark(Benchmark):
             **kwargs,
         )
 
+    def process_result(self, result: dict | None, model_name: str) -> dict:
+        """
+        Returns the VRH bulk and shear moduli of the result, or NaN if the result is None.
+
+        Args:
+            result: ``ElasticityCalc`` output or None.
+            model_name: Column suffix for predictions.
+
+        Returns:
+            K and G in GPa as ``bulk_modulus_vrh_{model}``, ``shear_modulus_vrh_{model}``.
+        """
+        return {
+            f"{key}_{model_name}": float("nan") if result is None else result[key]
+            for key in ("bulk_modulus_vrh", "shear_modulus_vrh")
+        }
+
 
 class PhononBenchmark(Benchmark):
     """
