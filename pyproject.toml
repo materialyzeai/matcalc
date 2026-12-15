@@ -46,7 +46,7 @@ dependencies = [
 
 [project.optional-dependencies]
 phonon = ["seekpath"]
-phonon3 = ["phono3py==4.14.0"]
+phonon3 = ["phono3py>=4.11.0"]
 benchmark = ["matminer>=0.10.1"]
 defects = ["pymatgen-analysis-defects>=2026.3.20"]
 diffusion = ["pymatgen-analysis-diffusion>=2025.11.15"]
