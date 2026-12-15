@@ -1177,7 +1177,7 @@ class KappaBenchmark(Benchmark):
         "t_min": 300,
         "t_max": 300,
         "disp_kwargs": {"distance": 0.03},
-        "thermal_conductivity_kwargs": {"is_isotope": True, "transport_type": "SMM19"},
+        "thermal_conductivity_kwargs": {"is_isotope": True, "transport_type": "WTE"},
     }
 
     def __init__(

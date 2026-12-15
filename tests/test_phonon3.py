@@ -134,3 +134,17 @@ def test_phonon3_calc_structure_settings(Si: Structure, matpes_calculator: PESCa
     assert phonon3.phonon_supercell_matrix.tolist() == [[2, 0, 0], [0, 2, 0], [0, 0, 1]]
     assert phonon3.supercell_matrix.tolist() == [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
     assert phonon3.mesh_numbers.tolist() == [6, 6, 6]
+
+
+def test_phonon3_calc_wte(Si: Structure, matpes_calculator: PESCalculator) -> None:
+    """transport_type="WTE" adds the coherence term."""
+    phonon3_calc = Phonon3Calc(
+        calculator=matpes_calculator,
+        relax_structure=False,
+        mesh_numbers=(5, 5, 5),
+        t_min=300,
+        t_max=300,
+        thermal_conductivity_kwargs={"transport_type": "WTE"},
+    )
+    kappa = phonon3_calc.calc(Si)["phonon3"].thermal_conductivity
+    assert kappa.kappa_inter[0, 0, 0] > 0

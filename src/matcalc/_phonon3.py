@@ -7,6 +7,7 @@ import warnings
 from typing import TYPE_CHECKING
 
 import numpy as np
+from phonopy.physical_units import get_physical_units
 from pymatgen.io.phonopy import get_phonopy_structure, get_pmg_structure
 
 try:
@@ -28,6 +29,27 @@ if TYPE_CHECKING:
     from ase.calculators.calculator import Calculator
     from numpy.typing import ArrayLike
     from pymatgen.core import Structure
+
+
+def _mode_cv_matrix_wte(temps: np.ndarray, freqs: np.ndarray) -> np.ndarray:
+    """Heat capacity matrix of the Wigner transport equation (Simoncelli, Marzari, Mauri, Nat. Phys. 15, 809 (2019))."""
+    units = get_physical_units()
+    on = freqs > 1e-4 * units.THzToEv
+    if np.count_nonzero(~on) >= 3:  # noqa: PLR2004
+        return np.zeros((len(temps), len(freqs), len(freqs)))
+    kb = units.KB
+    w = np.where(on, freqs, 0.0)
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        x = w[None, :] / (kb * temps[:, None])
+        cv = np.where(on[None, :], kb * x**2 * np.exp(x) / np.expm1(x) ** 2, 0.0)
+        cvm = (w[None, None, :] * cv[:, :, None] + w[None, :, None] * cv[:, None, :]) / np.add.outer(w, w)[None]
+    return np.ascontiguousarray(np.nan_to_num(cvm))
+
+
+if Phono3py is not None:
+    from phono3py.conductivity.interband_variant import register_interband_variant
+
+    register_interband_variant("WTE", _mode_cv_matrix_wte)
 
 
 class Phonon3Calc(PropCalc):
