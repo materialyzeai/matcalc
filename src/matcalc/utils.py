@@ -27,6 +27,8 @@ if TYPE_CHECKING:
     from pymatgen.core import IMolecule, IStructure
 
 
+_MATERIALYZE_HF = "https://huggingface.co/materialyze"
+
 # Unified naming convention for foundation potentials:
 #
 #     <Architecture>-<Dataset>[-<Functional>]-<Version>[-<Variant>]
@@ -49,12 +51,16 @@ MODEL_REGISTRY: dict[str, dict[str, Any]] = {
     "TensorNet-MatPES-r2SCAN-2025.2": {"provider": "matgl", "path": "TensorNet-PES-MatPES-r2SCAN-2025.2"},
     "TensorNet-MatPES-PBE-2025.2-m": {"provider": "matgl", "path": "TensorNet-PES-MatPES-PBE-2025.2-m"},
     "TensorNet-MatPES-r2SCAN-2025.2-m": {"provider": "matgl", "path": "TensorNet-PES-MatPES-r2SCAN-2025.2-m"},
+    "TensorNet-MatPES-PBE-2025.3": {"provider": "matgl", "path": "TensorNet-PES-MatPES-PBE-2025.3"},
+    "TensorNet-MatPES-r2SCAN-2025.3": {"provider": "matgl", "path": "TensorNet-PES-MatPES-r2SCAN-2025.3"},
     # MatGL — M3GNet
     "M3GNet-MatPES-PBE-2025.2": {"provider": "matgl", "path": "M3GNet-PES-MatPES-PBE-2025.2"},
     "M3GNet-MatPES-r2SCAN-2025.2": {"provider": "matgl", "path": "M3GNet-PES-MatPES-r2SCAN-2025.2"},
     # MatGL — QET
     "QET-MatPES-PBE-2025.2": {"provider": "matgl", "path": "QET-PES-MatPES-PBE-2025.2"},
     "QET-MatPES-r2SCAN-2025.2": {"provider": "matgl", "path": "QET-PES-MatPES-r2SCAN-2025.2"},
+    "QET-MatPES-PBE-2025.3": {"provider": "matgl", "path": "QET-PES-MatPES-PBE-2025.3"},
+    "QET-MatPES-r2SCAN-2025.3": {"provider": "matgl", "path": "QET-PES-MatPES-r2SCAN-2025.3"},
     # MatGL — CHGNet
     "CHGNet-MatPES-PBE-2026.9-1M": {"provider": "matgl", "path": "CHGNet-PES-MatPES-PBE-1M-2026.9"},
     "CHGNet-MatPES-r2SCAN-2026.9-1M": {"provider": "matgl", "path": "CHGNet-PES-MatPES-r2SCAN-1M-2026.9"},
@@ -75,6 +81,14 @@ MODEL_REGISTRY: dict[str, dict[str, Any]] = {
     "MACE-OMat24-0-medium": {"provider": "mace_mp", "model": "medium-omat-0"},
     "MACE-OMat24-ft-MatPES-PBE-0": {"provider": "mace_mp", "model": "mace-matpes-pbe-0"},
     "MACE-OMat24-ft-MatPES-r2SCAN-0": {"provider": "mace_mp", "model": "mace-matpes-r2scan-0"},
+    "MACE-MatPES-PBE-2025.3": {
+        "provider": "mace_mp",
+        "model": f"{_MATERIALYZE_HF}/MACE-PES-MatPES-PBE-2025.3/resolve/main/MACE-PES-MatPES-PBE-2025.3.model",
+    },
+    "MACE-MatPES-r2SCAN-2025.3": {
+        "provider": "mace_mp",
+        "model": f"{_MATERIALYZE_HF}/MACE-PES-MatPES-r2SCAN-2025.3/resolve/main/MACE-PES-MatPES-r2SCAN-2025.3.model",
+    },
     "MACE-MH-0": {"provider": "mace_mp", "model": "mh-0", "head": "omat_pbe"},
     "MACE-MH-1": {"provider": "mace_mp", "model": "mh-1", "head": "omat_pbe"},
     # SevenNet (model names match the upstream HF / SevenNetCalculator strings)
@@ -235,6 +249,7 @@ MODEL_ALIASES: dict[str, str] = {
     "pet-mad-s": "PET-OMat24-ft-MAD-r2SCAN-1.6.0-S",
     "pet-mad-m": "PET-OMat24-ft-MAD-r2SCAN-1.6.0-M",
     "uma-s-1.2.1-ft-r2scan": "UMA-S-1.2.1-ft-MAD-r2SCAN",
+    "uma-s-1.2.1-omat": "UMA-S-1.2.1",
     # legacy MatGL spellings — keep working so existing code/notebooks don't break
     "tensornet-pes-matpes-pbe-2025.2": "TensorNet-MatPES-PBE-2025.2",
     "tensornet-pes-matpes-r2scan-2025.2": "TensorNet-MatPES-r2SCAN-2025.2",
